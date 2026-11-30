@@ -26,7 +26,7 @@ def index_html(cfg) -> str:
 def test_no_index_until_set_up(cfg, run):
     assert run("publish", NOTE, "--yes").exit_code == 0
     assert load_config(cfg.vault).index_path is None
-    assert sorted(p.name for p in site(cfg).iterdir()) == ["_s", split_frontmatter((cfg.vault / NOTE).read_text())[0]["postcard_id"]]
+    assert {p.name for p in site(cfg).iterdir()} == {"_s", split_frontmatter((cfg.vault / NOTE).read_text())[0]["postcard_id"]}
 
 
 def test_index_setup_and_auto_update(cfg, deployment, run):
@@ -64,10 +64,14 @@ def test_custom_path_needs_nginx_block(cfg, run):
     set_index_path(load_config(cfg.vault), "logan9798")
     r = run("index")
     assert r.exit_code == 0, r.output
-    assert "extra block" in r.output
     assert (site(cfg) / "logan9798" / "index.html").exists()
     r = run("server", "nginx")
     assert 'location ~ "^/logan9798/?$" {' in r.output and "try_files /logan9798/index.html =404;" in r.output
+
+    # switching to another path removes the previous one
+    set_index_path(load_config(cfg.vault), "other-path-42")
+    assert run("index").exit_code == 0
+    assert not (site(cfg) / "logan9798").exists() and (site(cfg) / "other-path-42" / "index.html").exists()
 
 
 def test_bad_path_is_rejected(cfg, run):

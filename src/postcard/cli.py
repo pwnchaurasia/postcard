@@ -172,9 +172,22 @@ def _refresh_index(cfg: Config, remote: Remote, registry: dict) -> None:
         return
     try:
         with console.status("Updating the index page…"):
-            remote.upload_index(pindex.render_index(registry, cfg.base_url), pindex.check_path(cfg.index_path))
+            _upload_index(cfg, remote, registry)
     except PostcardError as e:
         console.print(f"[yellow]⚠[/yellow] The index page wasn't updated: {e}\n  → run `postcard index` to retry.")
+
+
+def _upload_index(cfg: Config, remote: Remote, registry: dict) -> None:
+    """Upload the index at the configured path. If the path changed since the last upload (it's recorded in the
+    server registry), the old one is deleted so only one index URL ever works."""
+    path = pindex.check_path(cfg.index_path)
+    remote.upload_index(pindex.render_index(registry, cfg.base_url), path)
+    old = registry.get("index_path")
+    if old != path:
+        if old and pindex.PATH_RE.match(old) and old not in registry["pages"]:
+            remote.run(f"rm -rf {shlex.quote(remote.path('site', old))}")
+        registry["index_path"] = path
+        remote.write_registry(registry)
 
 
 def _choose_id(note: Note, registry: dict, *, restore: bool, force: bool, yes: bool, content_hash: str) -> tuple[str, str]:
@@ -680,19 +693,16 @@ def index_cmd(
     cfg = load_config(find_vault(Path.cwd()))
     remote = Remote.from_config(cfg)
     registry = _registry(remote)
-    old = cfg.index_path
-    if old:
-        pindex.check_path(old)
-    if new or not old:
+    if cfg.index_path:
+        pindex.check_path(cfg.index_path)
+    if new or not cfg.index_path:
         path = new_id()
         while path in registry["pages"]:
             path = new_id()
         pindex.set_index_path(cfg, path)
         console.print(f"[green]✓[/green] Index path saved in {cfg.config_path.name}: [bold]{path}[/bold]")
     with console.status(f"Uploading to {remote.host}…"):
-        remote.upload_index(pindex.render_index(registry, cfg.base_url), cfg.index_path)
-        if new and old and old != cfg.index_path and old not in registry["pages"]:
-            remote.run(f"rm -rf {shlex.quote(remote.path('site', old))}")
+        _upload_index(cfg, remote, registry)
     url = f"{cfg.base_url.rstrip('/')}/{cfg.index_path}"
     live = sum(1 for p in registry["pages"].values() if p.get("status") == "live")
     copied = _copy(url)
@@ -701,9 +711,14 @@ def index_cmd(
         + ("\n[dim]Copied to clipboard. Bookmark it; it updates itself on every publish/unpublish.[/dim]" if copied else ""),
         border_style="green",
     ))
-    if pindex.needs_nginx_block(cfg.index_path):
-        console.print(f"[yellow]ℹ[/yellow] \"{cfg.index_path}\" isn't shaped like a page id, so nginx needs one extra block.\n"
-                      "  See `postcard server nginx` (the \"Private index\" location), add it on the server, then nginx -t && reload.")
+    if pindex.needs_nginx_block(cfg.index_path) and not remote.is_local:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=10):
+                pass  # 2xx: nginx already serves it
+        except OSError as e:  # HTTPError (404 = block missing) and network errors
+            console.print(f"[yellow]⚠[/yellow] Uploaded, but {url} doesn't load yet ({getattr(e, 'code', None) or e}).\n"
+                          f"  \"{cfg.index_path}\" isn't shaped like a page id, so nginx needs one extra block: see the\n"
+                          "  \"Private index\" location in `postcard server nginx`, add it on the server, then nginx -t && reload.")
     if open_:
         webbrowser.open(url)
 
