@@ -126,6 +126,14 @@ class Remote:
             self.push(Path(tmp), self.path("site"))
         self.run(f"chmod 644 {shlex.quote(self.path('site', '_home.html'))}")
 
+    def upload_index(self, html_text: str, path: str) -> None:
+        """The private index page at site/<path>/index.html."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "index.html").write_text(html_text, encoding="utf-8")
+            self.ensure_layout()
+            self.push(Path(tmp), self.path("site", path), delete=True)
+        self.run(f"chmod -R u=rwX,go=rX {shlex.quote(self.path('site', path))}")
+
     def unpublish_page(self, page_id: str, trash_days: int) -> None:
         q = shlex.quote
         live = self.path("site", page_id)

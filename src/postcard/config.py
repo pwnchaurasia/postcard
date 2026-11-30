@@ -27,6 +27,7 @@ class Config:
     mode: str = "dark"
     snippets: list[str] | None = None  # None = whatever is enabled in the vault
     trash_days: int = 30
+    index_path: str | None = None  # secret path of the page listing everything live
     extra: dict = field(default_factory=dict)
 
     @property
@@ -83,6 +84,7 @@ def load_config(vault: Path) -> Config:
         mode=render.get("mode", "dark"),
         snippets=render.get("snippets"),
         trash_days=int(server.get("trash_days", 30)),
+        index_path=data.get("index", {}).get("path") or None,
         extra=data,
     )
 

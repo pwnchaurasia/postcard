@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import socket
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from rich.table import Table
 
 from . import __version__, core
 from . import folders as fold
+from . import index as pindex
 from .build import BuildResult
 from .config import Config, PostcardError, find_vault, load_config, obsidian_appearance, write_config
 from .core import (
@@ -164,6 +166,17 @@ def _registry(remote: Remote) -> dict:
         return remote.read_registry()
 
 
+def _refresh_index(cfg: Config, remote: Remote, registry: dict) -> None:
+    """Re-upload the private index after anything goes live or comes down. Never fails the command itself."""
+    if not cfg.index_path:
+        return
+    try:
+        with console.status("Updating the index page…"):
+            remote.upload_index(pindex.render_index(registry, cfg.base_url), pindex.check_path(cfg.index_path))
+    except PostcardError as e:
+        console.print(f"[yellow]⚠[/yellow] The index page wasn't updated: {e}\n  → run `postcard index` to retry.")
+
+
 def _choose_id(note: Note, registry: dict, *, restore: bool, force: bool, yes: bool, content_hash: str) -> tuple[str, str]:
     """Decide which id this publish uses. Returns (id, verb for the summary)."""
     pages = registry["pages"]
@@ -252,6 +265,7 @@ def publish(
     entry = record_published(cfg, registry, n, page_id, ropts, content_hash)
     remote.write_registry(registry)
     mark_note_published(n, page_id, entry)
+    _refresh_index(cfg, remote, registry)
     cleanup_jobs()
 
     copied = _copy(entry["url"])
@@ -321,6 +335,7 @@ def _publish_folder(cfg: Config, folder: Path, *, theme, mode, yes: bool, force:
     entry = fold.record(cfg, registry, fplan, page_id, ropts, content_hash)
     remote.write_registry(registry)
     fold.write_local_state(cfg, folder_rel, page_id, entry["url"], "live")
+    _refresh_index(cfg, remote, registry)
     cleanup_jobs()
 
     copied = _copy(entry["url"])
@@ -449,6 +464,7 @@ def unpublish(
         remote.write_registry(registry)
         if folder_rel:
             fold.write_local_state(cfg, folder_rel, page_id, entry["url"], "unpublished")
+    _refresh_index(cfg, remote, registry)
     console.print(f"[green]✓[/green] Unpublished. Publishing again gives a new link (or use --restore within {cfg.trash_days} days).")
 
 
@@ -487,6 +503,7 @@ def rotate(note: NoteArg, yes: YesOpt = False):
     entry = record_published(cfg, registry, n, page_id, ropts, n.content_hash(*ropts.fingerprint()))
     remote.write_registry(registry)
     mark_note_published(n, page_id, entry)
+    _refresh_index(cfg, remote, registry)
     _copy(entry["url"])
     console.print(f"[green]✓[/green] New link (copied): {entry['url']}\n[dim]Old link is dead.[/dim]")
 
@@ -654,6 +671,43 @@ def version():
     console.print(f"postcard {__version__}")
 
 
+@app.command("index")
+def index_cmd(
+    new: Annotated[bool, typer.Option("--new", help="Move the index to a new random path; the old one stops working.")] = False,
+    open_: Annotated[bool, typer.Option("--open", "-o", help="Open it in the browser.")] = False,
+):
+    """Upload the private page that links to everything live (set up on first run). Kept up to date automatically."""
+    cfg = load_config(find_vault(Path.cwd()))
+    remote = Remote.from_config(cfg)
+    registry = _registry(remote)
+    old = cfg.index_path
+    if old:
+        pindex.check_path(old)
+    if new or not old:
+        path = new_id()
+        while path in registry["pages"]:
+            path = new_id()
+        pindex.set_index_path(cfg, path)
+        console.print(f"[green]✓[/green] Index path saved in {cfg.config_path.name}: [bold]{path}[/bold]")
+    with console.status(f"Uploading to {remote.host}…"):
+        remote.upload_index(pindex.render_index(registry, cfg.base_url), cfg.index_path)
+        if new and old and old != cfg.index_path and old not in registry["pages"]:
+            remote.run(f"rm -rf {shlex.quote(remote.path('site', old))}")
+    url = f"{cfg.base_url.rstrip('/')}/{cfg.index_path}"
+    live = sum(1 for p in registry["pages"].values() if p.get("status") == "live")
+    copied = _copy(url)
+    console.print(Panel.fit(
+        f"[bold green]Index[/bold green]  {live} live page(s)\n[link={url}]{url}[/link]"
+        + ("\n[dim]Copied to clipboard. Bookmark it; it updates itself on every publish/unpublish.[/dim]" if copied else ""),
+        border_style="green",
+    ))
+    if pindex.needs_nginx_block(cfg.index_path):
+        console.print(f"[yellow]ℹ[/yellow] \"{cfg.index_path}\" isn't shaped like a page id, so nginx needs one extra block.\n"
+                      "  See `postcard server nginx` (the \"Private index\" location), add it on the server, then nginx -t && reload.")
+    if open_:
+        webbrowser.open(url)
+
+
 # --- themes -----------------------------------------------------------------
 
 @themes_app.command("list")
@@ -708,7 +762,8 @@ def server_nginx():
     console.print(f"[bold]1.[/bold] On the server: [cyan]/etc/nginx/snippets/postcard-headers.conf[/cyan]\n")
     print((tpl / "postcard-headers.conf").read_text())
     console.print(f"[bold]2.[/bold] On the server: [cyan]/etc/nginx/sites-available/{domain}[/cyan]\n")
-    print((tpl / "nginx.conf").read_text().format(domain=domain, root=cfg.remote_root.rstrip("/")))
+    print((tpl / "nginx.conf").read_text().format(domain=domain, root=cfg.remote_root.rstrip("/"),
+                                                 index_block=pindex.nginx_block(cfg.index_path)))
     console.print(f"[bold]3.[/bold] DNS: A record [cyan]{domain}[/cyan] → your droplet's IP.  Then: [cyan]postcard server setup[/cyan]")
 
 

@@ -119,6 +119,7 @@ the output of `postcard server nginx`.
 | `postcard list [--all]` | Everything that's live, from the server registry. Folders show as `📁 Name (n)`. |
 | `postcard status <note or folder>` | Live? Changed since publishing? |
 | `postcard open <note or folder>` | Open the live page. |
+| `postcard index [--new]` | Your private page linking to everything live (see below). `--new` moves it to a new secret path. |
 | `postcard themes list` / `add "<name>"` | Themes you can publish with; download any community theme. |
 | `postcard server nginx` / `setup` / `home` | Print the nginx config / create the server folders / upload the landing page. |
 | `postcard plugin install` | Install or update the Obsidian plugin in your vault (then reload Obsidian). |
@@ -153,6 +154,20 @@ per page (`/<id>/<page>`) if you want to point someone at a specific note.
 | Unpublish | dies (shows "Return to sender") |
 | Publish again after unpublishing | **new** link (or `--restore` the old one) |
 | `rotate` | **new** link, old one dies immediately |
+
+## Your private index
+
+Can't remember all your links? `postcard index` uploads one page that lists everything that's live: notes, and
+folders with all their sub-pages, plus a filter box. Bookmark it. It's rebuilt after every publish, unpublish and
+rotate, so taken-down pages disappear from it.
+
+* **First run** picks a random 12-character path (e.g. `https://notes.example.com/Xy7Qm2LpR4tB`) and saves it in
+  `.postcard/config.toml` under `[index] path`. That shape is served by the normal page rule: **no nginx change**.
+* **Prefer something you can type?** Set `path = "something-memorable"` yourself, then add the extra `location`
+  block that `postcard server nginx` prints. Shorter or wordier paths are easier to guess, so keep it unusual.
+* **Leaked it?** `postcard index --new` moves it to a new random path and deletes the old one.
+
+Like every Postcard page it's unlisted, not private: anyone with the URL sees the whole list.
 
 ## The landing page
 
