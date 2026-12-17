@@ -53,7 +53,10 @@ from .validate import Report, validate
 from .vault import Note, VaultIndex, find_notes, icloud_placeholder, now_iso, read_note
 
 app = typer.Typer(
-    help="Share single Obsidian notes as unlisted pages on your own server.",
+    help="📮 Share Obsidian notes and folders as unlisted pages on your own server, rendered exactly like your vault.",
+    epilog="Features: publish notes & folders · ✈️ Airmail (auto-publish) · ⏳ --expires · 🔒 --lock/--password · "
+           "📇 private index · 📱 offline reading · 🧩 Obsidian badge.  Tour with examples: [bold]postcard guide[/bold]",
+    rich_markup_mode="rich",
     no_args_is_help=True,
     pretty_exceptions_enable=False,
     add_completion=False,
@@ -365,7 +368,14 @@ def _when(iso: str) -> str:
     return datetime.fromisoformat(iso).strftime("%-d %b %Y, %H:%M")
 
 
-@app.command()
+@app.command(epilog="\n\n".join([
+    "[bold]Examples[/bold]",
+    'postcard publish "Travel/Vietnam.md"   ·   postcard publish vietnam   ·   postcard publish "02 - Study/AI"',
+    'postcard publish "02 - Study/AI" --airmail   → keeps itself updated',
+    'postcard publish "Trip.md" --expires 7d   → link switches off in a week',
+    'postcard publish "Passport.md" --lock   → encrypted, key in the link (or --password)',
+    "More: [bold]postcard guide[/bold]",
+]))
 def publish(
     note: NoteArg,
     theme: ThemeOpt = None,
@@ -869,6 +879,23 @@ def version():
     console.print(f"postcard {__version__}")
 
 
+@app.command()
+def guide(topic: Annotated[Optional[str], typer.Argument(help="publish, airmail, warnings, expires, lock, index, offline, obsidian, setup, or all")] = None):
+    """A tour of every feature, with examples."""
+    from .guide import ALIASES, OVERVIEW, TOPICS
+
+    if topic is None:
+        console.print(OVERVIEW)
+        return
+    key = ALIASES.get(topic.lower(), topic.lower())
+    names = list(TOPICS) if key == "all" else [key]
+    if key != "all" and key not in TOPICS:
+        raise PostcardError(f'No guide for "{topic}". Topics: {", ".join(TOPICS)}, all.')
+    for name in names:
+        title, body = TOPICS[name]
+        console.print(Panel(body.strip("\n"), title=f"[bold]{title}[/bold]", title_align="left", border_style="blue"))
+
+
 @app.command("index")
 def index_cmd(
     new: Annotated[bool, typer.Option("--new", help="Move the index to a new random path; the old one stops working.")] = False,
@@ -910,8 +937,10 @@ def index_cmd(
 
 # --- airmail ----------------------------------------------------------------
 
-airmail_app = typer.Typer(help="✈️  Airmail: notes and folders that publish themselves after you stop editing.",
-                          no_args_is_help=True)
+airmail_app = typer.Typer(
+    help="✈️  Airmail: notes and folders that publish themselves after you stop editing.",
+    epilog='postcard airmail on "02 - Study/AI"  ·  postcard airmail list  ·  postcard guide airmail',
+    no_args_is_help=True)
 app.add_typer(airmail_app, name="airmail")
 
 

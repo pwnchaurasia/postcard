@@ -291,3 +291,18 @@ def test_airmail_waits_for_obsidian(cfg, run, mac, monkeypatch):
     age(note, 30)
     run("airmail", "run")
     assert airmail.get(cfg.vault, NOTE)["message"] == "waiting for Obsidian to be open"
+
+
+# --- help -----------------------------------------------------------------------------------
+
+def test_guide_covers_every_topic(run):
+    from postcard.guide import TOPICS
+    assert run("guide").exit_code == 0
+    for t, (title, _) in TOPICS.items():
+        r = run("guide", t)
+        assert r.exit_code == 0 and title.split()[-1] in r.output, t
+    r = run("guide", "all")
+    assert "[airmail]" in r.output and "--expires 7d" in r.output and "--lock" in r.output
+    assert "Sealed" in run("guide", "password").output  # aliases
+    with pytest.raises(Exception, match="No guide"):
+        run("guide", "nope")

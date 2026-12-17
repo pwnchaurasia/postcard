@@ -33,7 +33,7 @@ __export(main_exports, {
   default: () => PostcardBridge
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian2 = require("obsidian");
+var import_obsidian3 = require("obsidian");
 
 // src/badge.ts
 var import_obsidian = require("obsidian");
@@ -191,12 +191,92 @@ function localIso() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-// src/main.ts
+// src/help.ts
+var import_obsidian2 = require("obsidian");
 var fs2 = __toESM(require("fs"));
 var os2 = __toESM(require("os"));
 var path2 = __toESM(require("path"));
+var AGENT_PLIST2 = path2.join(os2.homedir(), "Library", "LaunchAgents", "dev.postcard.airmail.plist");
+var WHATS_NEW = {
+  "0.3.0": "\u{1F4EE} Postcard Bridge 0.3\n\n\u2022 Status-bar badge: \u{1F517} live \xB7 \u{1F512} sealed \xB7 \u{1F4C1} in a published folder \xB7 \u2708\uFE0F Airmail. Click to copy the link.\n\u2022 Cmd+P \u2192 \u201CAirmail\u201D to auto-publish a note or folder after you stop editing.\n\nEverything Postcard can do: Settings \u2192 Postcard Bridge."
+};
+var FEATURES = [
+  ["\u{1F4EE} Publish", "One note, or a whole folder with sidebar, search and prev/next.", 'postcard publish "02 - Study/AI"'],
+  ["\u2708\uFE0F Airmail", "Publishes by itself ~10 min after you stop editing. Obsidian must be open.", 'postcard publish "02 - Study/AI" --airmail'],
+  ["\u26A0\uFE0F Warnings", "Phone numbers, emails, credential lines ask first; say yes once and those exact values are accepted. Real secrets never go out.", ""],
+  ["\u23F3 Expiring links", "The link switches itself off.", 'postcard publish "Trip.md" --expires 7d'],
+  ["\u{1F512} Sealed pages", "Encrypted on your Mac; the key travels in the link (or use --password).", 'postcard publish "Passport.md" --lock'],
+  ["\u{1F4C7} Private index", "One secret page listing everything live, with dots on what's new.", "postcard index --open"],
+  ["\u{1F4F1} Offline", "On your phone: Share \u2192 Add to Home Screen. Folders save all their pages.", ""]
+];
+var BADGES = [
+  ["\u{1F517} live", "this note is published"],
+  ["\u{1F512} live", "published and sealed (the copied link includes the key)"],
+  ["\u{1F4C1} live in \u2026", "published as part of a folder"],
+  ["\u2708\uFE0F", "on Airmail, up to date"],
+  ["\u2708\uFE0F waiting", "changed; goes out once you've stopped editing for a while"],
+  ["\u2708\uFE0F held \u26A0", "Airmail needs you (a warning or secret). Click for details"]
+];
+var COMMANDS = [
+  "Copy this note's Postcard link",
+  "Airmail: turn on/off for this note",
+  "Airmail: turn on/off for this note's folder"
+];
+var PostcardSettingTab = class extends import_obsidian2.PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+  display() {
+    const el = this.containerEl;
+    el.empty();
+    el.createEl("p", {
+      text: "Postcard shares notes and folders as unlisted pages on your own server, rendered exactly like this vault. Publishing runs from the `postcard` command in Terminal; this plugin renders the pages and shows each note's status."
+    });
+    new import_obsidian2.Setting(el).setName("Airmail background job").setHeading();
+    const running = import_obsidian2.Platform.isMacOS && fs2.existsSync(AGENT_PLIST2);
+    new import_obsidian2.Setting(el).setName(running ? "\u2705 Running" : "\u23F8 Not running").setDesc(
+      running ? "Checks every few minutes. Pause it with `postcard airmail stop`. Log: ~/Library/Logs/postcard-airmail.log" : import_obsidian2.Platform.isMacOS ? "Start it once in Terminal: postcard airmail start (it also starts by itself the first time you use --airmail)." : "The background job is macOS-only for now."
+    );
+    new import_obsidian2.Setting(el).setName("Status bar badge").setHeading();
+    const badges = el.createEl("ul");
+    for (const [b, d] of BADGES) {
+      const li = badges.createEl("li");
+      li.createEl("strong", { text: b });
+      li.appendText(` \u2014 ${d}`);
+    }
+    new import_obsidian2.Setting(el).setName("Commands (Cmd+P, type \u201CPostcard\u201D)").setHeading();
+    const cmds = el.createEl("ul");
+    for (const c of COMMANDS) cmds.createEl("li", { text: c });
+    new import_obsidian2.Setting(el).setName("Features").setHeading();
+    for (const [name, desc, example] of FEATURES) {
+      const s = new import_obsidian2.Setting(el).setName(name).setDesc(desc);
+      if (example) {
+        s.addButton(
+          (b) => b.setButtonText("Copy command").setTooltip(example).onClick(() => {
+            navigator.clipboard.writeText(example);
+            new import_obsidian2.Notice(`Copied: ${example}`);
+          })
+        );
+      }
+    }
+    el.createEl("p", { cls: "setting-item-description", text: "Full tour with examples: run `postcard guide` in Terminal." });
+  }
+};
+async function showWhatsNew(plugin) {
+  const data = await plugin.loadData() ?? {};
+  const v = plugin.manifest.version;
+  if (data.seenVersion === v) return;
+  if (WHATS_NEW[v]) new import_obsidian2.Notice(WHATS_NEW[v], 2e4);
+  await plugin.saveData({ ...data, seenVersion: v });
+}
+
+// src/main.ts
+var fs3 = __toESM(require("fs"));
+var os3 = __toESM(require("os"));
+var path3 = __toESM(require("path"));
 var ASSET_TOKEN = "__POSTCARD_ASSET__/";
-var CACHE_ROOT = path2.join(os2.homedir(), ".cache", "postcard") + path2.sep;
+var CACHE_ROOT = path3.join(os3.homedir(), ".cache", "postcard") + path3.sep;
 var STRIP_SELECTORS = [
   ".markdown-embed-link",
   ".edit-block-button",
@@ -208,7 +288,7 @@ var STRIP_SELECTORS = [
   ".mod-header",
   ".mod-footer"
 ];
-var PostcardBridge = class extends import_obsidian2.Plugin {
+var PostcardBridge = class extends import_obsidian3.Plugin {
   constructor() {
     super(...arguments);
     this.busy = Promise.resolve();
@@ -219,29 +299,31 @@ var PostcardBridge = class extends import_obsidian2.Plugin {
       });
     });
     new PostcardBadge(this).load();
+    this.addSettingTab(new PostcardSettingTab(this.app, this));
+    this.app.workspace.onLayoutReady(() => void showWhatsNew(this));
   }
   async handle(reqPath) {
     if (!reqPath) return;
-    const resolved = path2.resolve(reqPath);
-    if (!resolved.startsWith(CACHE_ROOT) || !fs2.existsSync(resolved)) {
-      new import_obsidian2.Notice("Postcard: ignored a render request from outside the postcard cache.");
+    const resolved = path3.resolve(reqPath);
+    if (!resolved.startsWith(CACHE_ROOT) || !fs3.existsSync(resolved)) {
+      new import_obsidian3.Notice("Postcard: ignored a render request from outside the postcard cache.");
       return;
     }
-    const req = JSON.parse(fs2.readFileSync(resolved, "utf8"));
-    const out = path2.resolve(req.out);
+    const req = JSON.parse(fs3.readFileSync(resolved, "utf8"));
+    const out = path3.resolve(req.out);
     if (!out.startsWith(CACHE_ROOT)) return;
-    fs2.mkdirSync(path2.join(out, "assets"), { recursive: true });
-    writeJson(path2.join(out, "ack.json"), {
+    fs3.mkdirSync(path3.join(out, "assets"), { recursive: true });
+    writeJson(path3.join(out, "ack.json"), {
       ok: true,
       plugin: this.manifest.version,
       obsidian: this.app.appVersion ?? null
     });
     try {
       await new Renderer(this.app, req, out).run();
-      writeJson(path2.join(out, "done.json"), { ok: true });
+      writeJson(path3.join(out, "done.json"), { ok: true });
     } catch (e) {
       console.error("Postcard render failed", e);
-      writeJson(path2.join(out, "done.json"), { ok: false, error: String(e?.stack ?? e) });
+      writeJson(path3.join(out, "done.json"), { ok: false, error: String(e?.stack ?? e) });
     }
   }
 };
@@ -256,9 +338,9 @@ var Renderer = class {
   }
   async run() {
     const file = this.app.vault.getAbstractFileByPath(this.req.file);
-    if (!(file instanceof import_obsidian2.TFile)) throw new Error(`Note not found in vault: ${this.req.file}`);
+    if (!(file instanceof import_obsidian3.TFile)) throw new Error(`Note not found in vault: ${this.req.file}`);
     const raw = await this.app.vault.read(file);
-    const body = raw.slice((0, import_obsidian2.getFrontMatterInfo)(raw).contentStart);
+    const body = raw.slice((0, import_obsidian3.getFrontMatterInfo)(raw).contentStart);
     const host = document.body.createDiv();
     host.setAttr(
       "style",
@@ -268,17 +350,17 @@ var Renderer = class {
       cls: "markdown-preview-view markdown-rendered is-readable-line-width allow-fold-headings show-indentation-guide"
     });
     const sizer = view.createDiv({ cls: "markdown-preview-sizer markdown-preview-section" });
-    const component = new import_obsidian2.Component();
+    const component = new import_obsidian3.Component();
     component.load();
     try {
-      await import_obsidian2.MarkdownRenderer.render(this.app, body, sizer, file.path, component);
+      await import_obsidian3.MarkdownRenderer.render(this.app, body, sizer, file.path, component);
       await settle(sizer, this.req.settle_ms, this.req.timeout_ms);
       if (sizer.querySelector("canvas")) await sleep(1500);
       this.freeze(sizer, file);
       await this.collectMedia(sizer);
-      fs2.writeFileSync(path2.join(this.out, "content.html"), sizer.innerHTML);
-      if (!this.req.skip_css) fs2.writeFileSync(path2.join(this.out, "styles.css"), await this.collectCss());
-      writeJson(path2.join(this.out, "meta.json"), {
+      fs3.writeFileSync(path3.join(this.out, "content.html"), sizer.innerHTML);
+      if (!this.req.skip_css) fs3.writeFileSync(path3.join(this.out, "styles.css"), await this.collectCss());
+      writeJson(path3.join(this.out, "meta.json"), {
         body_class: bodyClass(this.req.mode),
         body_style: document.body.getAttribute("style") ?? "",
         warnings: this.warnings
@@ -396,8 +478,8 @@ var Renderer = class {
     }
     const extra = [this.req.theme_css, ...this.req.snippet_css].filter((p) => !!p);
     for (const file of extra) {
-      const text = fs2.readFileSync(file, "utf8");
-      parts.push(await this.inlineCssUrls(text, "file://" + path2.dirname(file) + "/"));
+      const text = fs3.readFileSync(file, "utf8");
+      parts.push(await this.inlineCssUrls(text, "file://" + path3.dirname(file) + "/"));
     }
     return parts.join("\n\n");
   }
@@ -405,18 +487,18 @@ var Renderer = class {
     const internals = this.app;
     const base = internals.vault.adapter.getBasePath?.();
     if (!base) return [];
-    const configDir = path2.join(base, this.app.vault.configDir);
+    const configDir = path3.join(base, this.app.vault.configDir);
     const texts = [];
     const theme = internals.vault.getConfig?.("cssTheme");
     if (typeof theme === "string" && theme) {
-      const p = path2.join(configDir, "themes", theme, "theme.css");
-      if (fs2.existsSync(p)) texts.push(fs2.readFileSync(p, "utf8").trim());
+      const p = path3.join(configDir, "themes", theme, "theme.css");
+      if (fs3.existsSync(p)) texts.push(fs3.readFileSync(p, "utf8").trim());
     }
     const snippets = internals.vault.getConfig?.("enabledCssSnippets");
     if (Array.isArray(snippets)) {
       for (const s of snippets) {
-        const p = path2.join(configDir, "snippets", `${s}.css`);
-        if (fs2.existsSync(p)) texts.push(fs2.readFileSync(p, "utf8").trim());
+        const p = path3.join(configDir, "snippets", `${s}.css`);
+        if (fs3.existsSync(p)) texts.push(fs3.readFileSync(p, "utf8").trim());
       }
     }
     return texts;
@@ -445,7 +527,7 @@ var Renderer = class {
   writeAsset(bytes, ext, source) {
     if (source && this.assetsBySource.has(source)) return this.assetsBySource.get(source);
     const name = `${++this.assetCount}.${ext || "bin"}`;
-    fs2.writeFileSync(path2.join(this.out, "assets", name), bytes);
+    fs3.writeFileSync(path3.join(this.out, "assets", name), bytes);
     if (source) this.assetsBySource.set(source, name);
     return name;
   }
@@ -458,11 +540,11 @@ async function readResource(src) {
   const url = new URL(src);
   if (url.protocol === "file:" || url.protocol === "app:" && url.host !== "obsidian.md") {
     const file = decodeURIComponent(url.pathname);
-    return { bytes: fs2.readFileSync(file), ext: path2.extname(file).slice(1).toLowerCase(), sourceFile: file };
+    return { bytes: fs3.readFileSync(file), ext: path3.extname(file).slice(1).toLowerCase(), sourceFile: file };
   }
   const res = await fetch(src);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const ext = path2.extname(url.pathname).slice(1).toLowerCase() || extFromMime(res.headers.get("content-type") ?? "");
+  const ext = path3.extname(url.pathname).slice(1).toLowerCase() || extFromMime(res.headers.get("content-type") ?? "");
   return { bytes: new Uint8Array(await res.arrayBuffer()), ext };
 }
 function bodyClass(mode) {
@@ -513,6 +595,6 @@ function extFromMime(mime) {
   return map[m] ?? "bin";
 }
 function writeJson(file, data) {
-  fs2.writeFileSync(file + ".tmp", JSON.stringify(data, null, 2));
-  fs2.renameSync(file + ".tmp", file);
+  fs3.writeFileSync(file + ".tmp", JSON.stringify(data, null, 2));
+  fs3.renameSync(file + ".tmp", file);
 }

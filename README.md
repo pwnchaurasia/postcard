@@ -110,6 +110,10 @@ the output of `postcard server nginx`.
 
 ## Commands
 
+**New here? Run `postcard guide`**: a tour of every feature with examples (`postcard guide airmail`,
+`postcard guide lock`, … or `postcard guide all`). Every command also has `--help`. Inside Obsidian, see
+**Settings → Postcard Bridge**.
+
 | Command | What it does |
 |---|---|
 | `postcard publish <note or folder>` | Publish, or update if already live (asks first; skips if nothing changed). `--airmail`, `--expires 7d`, `--lock` / `--password` / `--unlock`, `--theme`, `--mode`, `--open`, `--force`, `--restore`, `-y` |
@@ -350,6 +354,10 @@ uv sync && uv run pytest                       # Python tests (fake renderer + l
 cd plugin && npm install && npm run build      # rebuilds src/postcard/bridge/main.js (committed)
 uv run postcard plugin install                 # copy the new build into your vault, then reload Obsidian
 ```
+
+If `postcard` is installed with `uv tool install --editable .`, code changes apply immediately, but **new
+dependencies don't**: after pulling a version that adds one (0.3 added `cryptography`), run
+`uv tool install --reinstall --editable .` or you'll get `ModuleNotFoundError`.
 
 ## License
 
