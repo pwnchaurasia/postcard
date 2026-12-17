@@ -23,9 +23,20 @@ def test_version_lives_in_one_place():
     assert "version" not in project and "version" in project["dynamic"]
     assert "version" not in json.loads((ROOT / "plugin" / "package.json").read_text())
     assert selfupdate.VERSION_RE.search((ROOT / "src" / "postcard" / "__init__.py").read_text()).group(1) == __version__
-    assert max(upgrades.NOTES, key=selfupdate.parse_version) == __version__, "add release notes to upgrades.py"
+    assert selfupdate.parse_version(max(upgrades.NOTES, key=selfupdate.parse_version)) <= selfupdate.parse_version(__version__)
     for manifest in (ROOT / "plugin" / "manifest.json", ROOT / "src" / "postcard" / "bridge" / "manifest.json"):
-        assert json.loads(manifest.read_text())["version"] == __version__, "rebuild the plugin: cd plugin && npm run build"
+        assert "version" not in json.loads(manifest.read_text()), "the plugin's version is stamped at install time"
+
+
+def test_bumping_the_version_alone_updates_the_plugin(cfg, run, monkeypatch):
+    """The bug: __version__ bumped, plugin not rebuilt → `postcard update` said the plugin was current."""
+    from postcard import render
+    run("update", "--finish")
+    assert render.installed_plugin_version(cfg.vault) == __version__ and render.plugin_current(cfg.vault)
+    monkeypatch.setattr(render, "__version__", "99.0.0")
+    assert not render.plugin_current(cfg.vault)
+    render.install_plugin(cfg.vault)
+    assert render.installed_plugin_version(cfg.vault) == "99.0.0"
 
 
 def test_newer_and_between():

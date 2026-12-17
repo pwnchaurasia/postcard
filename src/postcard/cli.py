@@ -862,7 +862,7 @@ def doctor():
     except ModuleNotFoundError as e:
         check("Dependencies", False, f"{e.name} is missing → postcard update")
 
-    bundled = json.loads((bundled_plugin_dir() / "manifest.json").read_text())["version"]
+    bundled = __version__
     inst = installed_plugin_version(vault)
     current = plugin_current(vault)
     check("Plugin installed", current, f"installed {inst or 'no'}, bundled {bundled}"
@@ -975,7 +975,7 @@ def _update_finish(old: str) -> None:
     if vault is None:
         console.print("[yellow]ℹ[/yellow] Couldn't find your vault. Run [bold]postcard plugin install[/bold] from inside it.")
     else:
-        bundled = json.loads((bundled_plugin_dir() / "manifest.json").read_text())["version"]
+        bundled = __version__
         have = installed_plugin_version(vault)
         if not plugin_current(vault):
             install_plugin(vault)

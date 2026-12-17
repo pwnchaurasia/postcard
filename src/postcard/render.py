@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
+from . import __version__
 from .config import CACHE_DIR, PostcardError
 
 PLUGIN_ID = "postcard-bridge"
@@ -144,12 +145,19 @@ def installed_plugin_version(vault: Path) -> str | None:
         return None
 
 
+def bundled_manifest_text() -> str:
+    """The plugin manifest as installed: the bundled one plus Postcard's own version (the only place it lives)."""
+    manifest = json.loads((bundled_plugin_dir() / "manifest.json").read_text())
+    return json.dumps({**manifest, "version": __version__}, indent=2) + "\n"
+
+
 def plugin_current(vault: Path) -> bool:
     """Are the plugin files in the vault byte-for-byte the bundled ones? (Not just the same version number:
     a rebuild that forgot to bump the version must still reach the vault.)"""
     dest = plugin_install_dir(vault)
     try:
-        return all((dest / n).read_bytes() == (bundled_plugin_dir() / n).read_bytes() for n in ("main.js", "manifest.json"))
+        return ((dest / "main.js").read_bytes() == (bundled_plugin_dir() / "main.js").read_bytes()
+                and (dest / "manifest.json").read_text() == bundled_manifest_text())
     except OSError:
         return False
 
@@ -165,8 +173,8 @@ def install_plugin(vault: Path) -> bool:
     """Copy the bundled plugin into the vault and mark it enabled. Returns True if it was newly enabled."""
     dest = plugin_install_dir(vault)
     dest.mkdir(parents=True, exist_ok=True)
-    for name in ("main.js", "manifest.json"):
-        shutil.copy2(bundled_plugin_dir() / name, dest / name)
+    shutil.copy2(bundled_plugin_dir() / "main.js", dest / "main.js")
+    (dest / "manifest.json").write_text(bundled_manifest_text())
 
     cp = vault / ".obsidian" / "community-plugins.json"
     enabled = json.loads(cp.read_text()) if cp.exists() else []
