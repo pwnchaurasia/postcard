@@ -1,0 +1,21 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest   # Postcard is macOS-first (Keychain, launchd, osascript)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync
+      - run: uv run pytest -q
+      # Install it the way a user does, from scratch: catches a dependency used in code but missing from pyproject.
+      - run: uv tool install .
+      - run: postcard version && postcard guide && postcard update --help
+        env:
+          POSTCARD_NO_UPDATE_CHECK: "1"
+      - run: cd plugin && npm ci && npm run build && git diff --exit-code ../src/postcard/bridge/main.js

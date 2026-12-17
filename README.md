@@ -322,6 +322,25 @@ Postcard started as a personal tool, so a few defaults reflect that:
 * **Firewalls that rate-limit SSH** (e.g. `ufw limit ssh`) are fine. Postcard reuses a single SSH connection per
   publish.
 
+## Updating
+
+```bash
+postcard update          # the command, its dependencies and the Obsidian plugin, in one go
+```
+
+It shows what's new and any one-time server step for the versions you skipped (also in
+[CHANGELOG.md](CHANGELOG.md)). Reload Obsidian afterwards if it says the plugin changed. Postcard checks GitHub
+once a day in the background and prints one line when a new version is out; `postcard update --check` checks now,
+and `POSTCARD_NO_UPDATE_CHECK=1` turns the check off. `postcard doctor` shows your version too.
+
+If an update ever fails halfway, `uv tool install --force git+https://github.com/pwnchaurasia/postcard` reinstalls
+from scratch (your notes, links and settings live in the vault and on the server, so nothing is lost).
+
+**Releasing a new version (maintainers):** bump `version` in `pyproject.toml` and `src/postcard/__init__.py`, add
+the notes to `CHANGELOG.md` and `src/postcard/upgrades.py` (a test checks they agree), rebuild the plugin if it
+changed (`cd plugin && npm run build`, bump its manifest), push to `main`. Users see it within a day. Tag it
+(`git tag v0.3.0 && git push --tags`) so people can pin a version.
+
 ## New laptop
 
 The vault (notes, frontmatter, plugin, `.postcard/config.toml`, `.postcard/folders.json`) arrives via iCloud. The

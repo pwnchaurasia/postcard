@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "postcard"
-version = "0.3.0"
+version = "0.3.1"
 description = "Share Obsidian notes and folders as unlisted pages on your own server, rendered exactly like your vault."
 readme = "README.md"
 license = "MIT"
@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.scripts]
-postcard = "postcard.cli:main"
+postcard = "postcard.entry:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]

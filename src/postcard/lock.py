@@ -19,7 +19,6 @@ import re
 import subprocess
 from dataclasses import dataclass
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .config import PostcardError
 
@@ -50,10 +49,11 @@ class Lock:
 
     def encrypt(self, data: bytes) -> bytes:
         iv = os.urandom(12)
-        return iv + AESGCM(self.key).encrypt(iv, data, None)
+        return iv + _aesgcm(self.key).encrypt(iv, data, None)
 
     def decrypt(self, blob: bytes) -> bytes:  # for tests and sanity checks
-        return AESGCM(self.key).decrypt(blob[:12], blob[12:], None)
+        return _aesgcm(self.key).decrypt(blob[:12], blob[12:], None)
+
 
     def envelope(self, html: str, mimes: dict[str, str]) -> str:
         """JSON the page script decrypts. `mimes`: encrypted asset path -> MIME type."""
@@ -63,6 +63,17 @@ class Lock:
             env |= {"salt": b64u(self.salt or b""), "iter": PBKDF2_ITERATIONS}
         # Safe inside <script type="application/json">: no "<" can appear.
         return json.dumps(env).replace("<", "\\u003c")
+
+
+def _aesgcm(key: bytes):
+    # Imported here, not at the top: only sealed pages need it, so every other command keeps working even if
+    # an update's new dependency isn't installed yet.
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ModuleNotFoundError:
+        raise PostcardError("Sealed pages need the `cryptography` package, which isn't installed.\n"
+                            "  → run `postcard update` (it reinstalls Postcard with everything it needs).") from None
+    return AESGCM(key)
 
 
 def new_key_lock() -> Lock:

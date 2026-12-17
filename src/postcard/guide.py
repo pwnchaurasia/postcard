@@ -77,13 +77,15 @@ Update the plugin: [cyan]postcard plugin install[/cyan], then Cmd+P → "Reload 
 [cyan]postcard init[/cyan]                   config in the vault + install the Obsidian plugin
 [cyan]postcard server nginx[/cyan]           print the nginx config for your domain
 [cyan]postcard server setup[/cyan] · [cyan]home[/cyan]    create server folders · upload landing page + offline worker
-[cyan]postcard doctor[/cyan]                 check vault, plugin, Airmail job, SSH, server, DNS, HTTPS
+[cyan]postcard update[/cyan]                 update Postcard + its dependencies + the Obsidian plugin, show what's new
+[cyan]postcard update --check[/cyan]         just check (Postcard also tells you once a day when a new version is out)
+[cyan]postcard doctor[/cyan]                 check versions, vault, plugin, Airmail job, SSH, server, DNS, HTTPS
 [cyan]postcard themes list[/cyan] · [cyan]add "Minimal"[/cyan]"""),
 }
 
 ALIASES = {"folder": "publish", "folders": "publish", "search": "publish", "risk": "warnings", "accept": "warnings",
            "expiry": "expires", "expire": "expires", "seal": "lock", "password": "lock", "plugin": "obsidian",
-           "badge": "obsidian", "pwa": "offline", "phone": "offline", "doctor": "setup", "server": "setup"}
+           "badge": "obsidian", "pwa": "offline", "phone": "offline", "doctor": "setup", "server": "setup", "update": "setup", "upgrade": "setup"}
 
 OVERVIEW = """[bold]Postcard[/bold] shares Obsidian notes and folders as unlisted pages on your own server, rendered exactly like your vault.
 
@@ -95,6 +97,6 @@ OVERVIEW = """[bold]Postcard[/bold] shares Obsidian notes and folders as unliste
   📇 [bold]index[/bold]     one private page listing everything live, with "new"   [dim]postcard guide index[/dim]
   📱 [bold]offline[/bold]   home-screen app on your phone, readable without signal [dim]postcard guide offline[/dim]
   🧩 [bold]obsidian[/bold]  status-bar badge + commands inside Obsidian            [dim]postcard guide obsidian[/dim]
-  🛠  [bold]setup[/bold]     server, plugin, doctor                                 [dim]postcard guide setup[/dim]
+  🛠  [bold]setup[/bold]     server, plugin, doctor, [bold]postcard update[/bold]               [dim]postcard guide setup[/dim]
 
 [dim]Every command also has --help, e.g. postcard publish --help. `postcard guide all` prints everything.[/dim]"""

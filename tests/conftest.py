@@ -56,6 +56,22 @@ def isolated_cache(tmp_path: Path, monkeypatch):
     return cache
 
 
+@pytest.fixture(autouse=True)
+def no_real_mac_side_effects(monkeypatch):
+    """Never touch the real launchd job, network update checks or notifications from a test."""
+    from postcard import airmail
+
+    def refuse(*a, **k):
+        raise AssertionError("a test tried to install the real launchd job")
+
+    monkeypatch.setattr(airmail, "agent_installed", lambda: False)
+    monkeypatch.setattr(airmail, "install_agent", refuse)
+    monkeypatch.setattr(airmail, "uninstall_agent", lambda: False)
+    monkeypatch.setattr(airmail, "notify", lambda *a, **k: None)
+    monkeypatch.setattr(airmail, "ask", lambda *a, **k: False)
+    monkeypatch.setenv("POSTCARD_NO_UPDATE_CHECK", "1")
+
+
 @pytest.fixture
 def fake_renderer(tmp_path: Path, monkeypatch):
     """Stands in for Obsidian: writes what the bridge plugin would."""

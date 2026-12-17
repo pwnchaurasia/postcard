@@ -21,7 +21,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.table import Table
 
-from . import __version__, airmail, core, risk
+from . import __version__, airmail, core, risk, selfupdate, upgrades
 from . import lock as plock
 from . import folders as fold
 from . import index as pindex
@@ -80,13 +80,30 @@ PREVIEW_ID = "previewNote1"
 
 
 def main() -> None:
+    code: int | str | None = 0
     try:
         app()
+    except SystemExit as e:
+        code = e.code
     except PostcardError as e:
         err.print(f"[red]✗[/red] {e}")
-        sys.exit(1)
+        code = 1
     except KeyboardInterrupt:
         sys.exit(130)
+    _update_notice(sys.argv[1:])
+    sys.exit(code)
+
+
+def _update_notice(args: list[str]) -> None:
+    """One line on stderr when a newer Postcard is out. The check itself runs detached, once a day."""
+    if not args or args[0] in ("update", "--help", "-h") or "--background" in args or not sys.stderr.isatty():
+        return
+    try:
+        selfupdate.refresh_in_background()
+        if notice := selfupdate.pending_notice():
+            err.print(notice)
+    except Exception:
+        pass  # never let the update check break a command
 
 
 # --- helpers ----------------------------------------------------------------
@@ -830,6 +847,20 @@ def doctor():
         check("Vault/config", False, str(e))
         raise typer.Exit(1)
 
+    install = selfupdate.detect_install()
+    latest = selfupdate.fetch_latest(install.repo)
+    if latest:
+        selfupdate.write_cache(latest)
+    if latest and selfupdate.newer(latest, __version__):
+        check("Postcard", False, f"{__version__}, but {latest} is out → postcard update")
+    else:
+        check("Postcard", True, f"{__version__} ({'latest' if latest else 'couldn’t check GitHub'}) · {install.describe()}")
+    try:
+        import cryptography  # noqa: F401
+        check("Dependencies", True)
+    except ModuleNotFoundError as e:
+        check("Dependencies", False, f"{e.name} is missing → postcard update")
+
     bundled = json.loads((bundled_plugin_dir() / "manifest.json").read_text())["version"]
     inst = installed_plugin_version(vault)
     check("Plugin installed", inst == bundled, f"installed {inst or 'no'}, bundled {bundled}" + ("" if inst == bundled else " → postcard plugin install"))
@@ -870,6 +901,15 @@ def doctor():
                       "robots.txt and noindex header present" if "Disallow" in body else "robots.txt doesn't block crawlers")
         except OSError as e:
             check("DNS/HTTPS", False, f"{host}: {e}")
+        try:  # optional feature: report, don't fail
+            with urllib.request.urlopen(f"{cfg.base_url.rstrip('/')}/sw.js", timeout=10) as r:
+                served = r.status == 200 and b"Postcard offline" in r.read(200)
+        except OSError:
+            served = False
+        if served:
+            check("Offline reading", True, "/sw.js is served")
+        else:
+            console.print("[dim]ℹ Offline reading not set up (optional): `postcard guide offline`[/dim]")
     raise typer.Exit(0 if ok else 1)
 
 
@@ -877,6 +917,84 @@ def doctor():
 def version():
     """Show the version."""
     console.print(f"postcard {__version__}")
+
+
+@app.command()
+def update(
+    check: Annotated[bool, typer.Option("--check", help="Only check whether a newer version is out.")] = False,
+    quiet: Annotated[bool, typer.Option("--quiet", hidden=True)] = False,
+    finish: Annotated[bool, typer.Option("--finish", hidden=True)] = False,
+    from_: Annotated[Optional[str], typer.Option("--from", hidden=True)] = None,
+):
+    """Update Postcard: the command itself, its dependencies, and the Obsidian plugin in your vault."""
+    if finish:  # phase 2: runs in the NEW code, so it installs the new plugin and knows the new notes
+        _update_finish(from_ or __version__)
+        return
+    inst = selfupdate.detect_install()
+    latest = selfupdate.fetch_latest(inst.repo)
+    selfupdate.write_cache(latest)
+    if quiet:
+        return
+    console.print(f"Installed: [bold]{__version__}[/bold]  [dim]{inst.describe()}[/dim]")
+    console.print(f"Latest:    [bold]{latest or '?'}[/bold]" + ("" if latest else "  [dim](couldn't reach GitHub)[/dim]"))
+    outdated = bool(latest) and selfupdate.newer(latest, __version__)
+    if check:
+        console.print("→ run [bold]postcard update[/bold]" if outdated else "[green]✓[/green] Up to date.")
+        return
+
+    cmd = inst.upgrade_cmd
+    if cmd is None:
+        raise PostcardError("Postcard wasn't installed with uv, so it can't update itself. Reinstall it with:\n"
+                            f"  uv tool install --force git+https://github.com/{inst.repo}")
+    if inst.kind == "uv-editable":
+        console.print("[dim]Editable install: the code comes from your checkout (update it with git); "
+                      "reinstalling picks up any new dependencies.[/dim]")
+    elif not outdated:
+        console.print("[green]✓[/green] Already the latest version. Checking the rest…")
+        _update_finish(__version__)
+        return
+    with console.status(f"Running: {' '.join(cmd)}"):
+        p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise PostcardError(f"`{' '.join(cmd)}` failed:\n{(p.stderr or p.stdout).strip()}")
+    # Hand over to the freshly installed code (same interpreter path: uv keeps the tool's environment there).
+    p = subprocess.run([sys.executable, "-m", "postcard", "update", "--finish", "--from", __version__])
+    raise typer.Exit(p.returncode)
+
+
+def _update_finish(old: str) -> None:
+    console.print(f"[green]✓[/green] Postcard [bold]{__version__}[/bold]" + (f"  [dim](was {old})[/dim]" if old != __version__ else ""))
+    try:
+        vault = find_vault(Path.cwd())
+    except PostcardError:
+        vault = None
+    if vault is None:
+        console.print("[yellow]ℹ[/yellow] Couldn't find your vault. Run [bold]postcard plugin install[/bold] from inside it.")
+    else:
+        bundled = json.loads((bundled_plugin_dir() / "manifest.json").read_text())["version"]
+        have = installed_plugin_version(vault)
+        if have != bundled:
+            install_plugin(vault)
+            console.print(f"[green]✓[/green] Obsidian plugin {have or '—'} → {bundled}  "
+                          "[yellow]Reload Obsidian:[/yellow] Cmd+P → “Reload app without saving”")
+        else:
+            console.print(f"[green]✓[/green] Obsidian plugin {bundled}")
+        if airmail.agent_installed():
+            try:
+                airmail.install_agent(vault, airmail.interval_minutes(load_config(vault)))
+                console.print("[green]✓[/green] Airmail background job restarted")
+            except PostcardError as e:
+                console.print(f"[yellow]⚠[/yellow] {e}")
+    selfupdate.write_cache(None)  # forget the "new version" notice
+    notes = upgrades.between(old, __version__)
+    for version, new, steps in notes:
+        body = "\n".join(f"• {x}" for x in new)
+        if steps:
+            body += "\n\n[bold yellow]Do this yourself:[/bold yellow]\n" + "\n".join(f"• {s}" for s in steps)
+        console.print(Panel(body, title=f"[bold]What's new in {version}[/bold]", title_align="left", border_style="blue"))
+    if not notes and old != __version__:
+        console.print("[dim]No manual steps for this version.[/dim]")
+    console.print("[dim]Tour of everything: postcard guide[/dim]")
 
 
 @app.command()
