@@ -16,6 +16,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from . import lock as plock
 from .config import Config, PostcardError
 
 PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{5,63}$")
@@ -96,7 +97,10 @@ def _marks(en: dict) -> str:
     return out
 
 
-def render_index(registry: dict, base_url: str, manifest_href: str | None = None, icon_href: str | None = None) -> str:
+def render_index(registry: dict, base_url: str, manifest_href: str | None = None, icon_href: str | None = None,
+                 lock: plock.Lock | None = None) -> str:
+    """`lock`: seal the list with a password (see `postcard index --password`). Only the empty shell, the styles and the
+    scripts are readable without it; the titles and links are encrypted."""
     e = html.escape
     base = base_url.rstrip("/")
     live = [(pid, en) for pid, en in registry.get("pages", {}).items() if en.get("status") == "live"]
@@ -139,7 +143,7 @@ def render_index(registry: dict, base_url: str, manifest_href: str | None = None
     if not sections:
         sections.append('<p class="dim">Nothing is published right now.</p>')
 
-    return f"""<!doctype html>
+    page = f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -164,9 +168,9 @@ def render_index(registry: dict, base_url: str, manifest_href: str | None = None
   h2 {{ font-size:1.05em; margin:28px 0 8px; }}
   a {{ color:var(--accent); text-decoration:none; }} a:hover {{ text-decoration:underline; }}
   .dim {{ color:var(--dim); font-size:.85em; font-weight:normal; }}
-  input {{ width:100%; margin:16px 0 4px; padding:10px 12px; font:inherit; color:var(--text); background:var(--bg2);
+  #q {{ width:100%; margin:16px 0 4px; padding:10px 12px; font:inherit; color:var(--text); background:var(--bg2);
           border:1px solid var(--border); border-radius:8px; }}
-  input:focus {{ outline:2px solid var(--accent); outline-offset:-1px; }}
+  #q:focus {{ outline:2px solid var(--accent); outline-offset:-1px; }}
   ul {{ list-style:none; margin:0; padding:0; }}
   li.item, details.folder > summary {{ display:flex; justify-content:space-between; gap:12px; align-items:baseline;
           padding:8px 10px; border-bottom:1px solid var(--border); }}
@@ -184,18 +188,34 @@ def render_index(registry: dict, base_url: str, manifest_href: str | None = None
   button.offline {{ font:inherit; font-size:.85em; color:var(--dim); background:none; border:1px solid var(--border);
           border-radius:8px; padding:4px 10px; cursor:pointer; }}
   button.offline[hidden] {{ display:none; }}
+  .postcard-lock {{ min-height: 80vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; }}
+  .postcard-lock-card {{ width: 100%; max-width: 340px; padding: 32px 28px 28px; text-align: center; border-radius: 14px;
+    background: var(--bg2); border: 1px solid var(--border); box-shadow: 0 12px 40px rgba(0, 0, 0, .25); }}
+  .postcard-lock-icon {{ font-size: 2.2em; line-height: 1; }}
+  .postcard-lock-title {{ margin-top: 12px; font-size: 1.15em; font-weight: 600; color: var(--text); }}
+  .postcard-lock p {{ margin: 6px 0 20px; font-size: .9em; color: var(--dim); }}
+  .postcard-lock p.err {{ color: #f85149; }}
+  .postcard-lock form {{ display: flex; flex-direction: column; gap: 10px; margin: 0; }}
+  .postcard-lock form[hidden] {{ display: none; }}
+  .postcard-lock input {{ width: 100%; margin: 0; padding: 10px 12px; font: inherit; color: var(--text); background: var(--bg);
+    border: 1px solid var(--border); border-radius: 8px; box-sizing: border-box; }}
+  .postcard-lock input:focus {{ outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }}
+  .postcard-lock button {{ width: 100%; padding: 10px; font: inherit; font-weight: 600; color: #fff; background: var(--accent);
+    border: 0; border-radius: 8px; cursor: pointer; }}
+  .postcard-lock button:hover {{ filter: brightness(1.1); }}
   @media (max-width:560px) {{ li.item, details.folder > summary {{ flex-direction:column; gap:0; }} li.item .dim, summary .dim {{ text-align:left; }} }}
 </style>
 </head>
 <body>
-<main>
+<!--seal--><main>
 <h1>📮 Postcards</h1>
 <div class="bar"><div class="dim">{len(live)} live · updated {e(datetime.now().strftime("%-d %b %Y %H:%M"))}<span id="news"></span></div>
 <button class="offline" id="offline" type="button" hidden>⬇ Save all for offline</button></div>
 <input id="q" type="search" placeholder="Filter…" autocomplete="off" autofocus>
 {"".join(sections)}
-</main>
+</main><!--/seal-->
 <script>
+function postcardIndex() {{
 (function () {{
   var q = document.getElementById("q");
   q.addEventListener("input", function () {{
@@ -244,7 +264,13 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
     }});
   }}).catch(function () {{}});
 }}
+}}
+if (document.getElementById("postcard-sealed")) document.addEventListener("postcard:unlocked", postcardIndex);
+else postcardIndex();
 </script>
 </body>
 </html>
 """
+    head, rest = page.split("<!--seal-->")
+    inner, tail = rest.split("<!--/seal-->")
+    return head + (plock.sealed_html(lock, inner, {}, title="📮 Postcards") if lock else inner) + tail

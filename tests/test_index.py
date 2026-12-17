@@ -96,3 +96,45 @@ def test_render_escapes_and_skips_dead_pages():
     html = render_index(reg, "https://x")
     assert "<script>x</script>" not in html and "&lt;script&gt;" in html
     assert "Gone" not in html and "1 live" in html
+
+
+def test_password_sealed_index(cfg, run, monkeypatch):
+    import re
+
+    from postcard import cli
+    from postcard import lock as plock
+    store = {}
+    monkeypatch.setattr(plock, "keychain_get", lambda acct: store.get(acct))
+    monkeypatch.setattr(plock, "keychain_set", lambda acct, pw: store.update({acct: pw}))
+    monkeypatch.setattr(cli.Prompt, "ask", lambda *a, **k: "hunter22")
+    run("publish", NOTE, "--yes")
+    r = run("index", "--password")
+    assert r.exit_code == 0, r.output
+    assert store == {cli.INDEX_KEYCHAIN: "hunter22"}
+
+    def opened() -> str:
+        html = index_html(cfg)
+        assert "Vietnam" not in html  # nothing readable without the password
+        env = json.loads(re.search(r'id="postcard-sealed" type="application/json">(.*?)</script>', html).group(1))
+        lk = plock.password_lock("hunter22", plock.unb64u(env["salt"]))
+        return lk.decrypt(plock.unb64u(env["data"])).decode()
+
+    assert "Vietnam" in opened()
+    salt = json.loads((Path(cfg.remote_root) / "registry.json").read_text())["index_salt"]
+
+    # later publishes keep it sealed, same salt (no Prompt: password comes from Keychain)
+    monkeypatch.setattr(cli.Prompt, "ask", lambda *a, **k: pytest.fail("asked for the password"))
+    (cfg.vault / "Travel" / "Hoi An.md").write_text("# Hoi An\nLanterns.\n")
+    run("publish", "Travel/Hoi An.md", "--yes")
+    assert "Hoi An" in opened()
+    assert salt in index_html(cfg)
+
+    # a Mac without the password: the index is left as it was, never uploaded open
+    store.clear()
+    r = run("publish", NOTE, "--yes", "--force")
+    assert r.exit_code == 0 and "isn't in this Mac's Keychain" in r.output
+    assert "Vietnam" not in index_html(cfg)
+
+    store[cli.INDEX_KEYCHAIN] = "hunter22"
+    run("index", "--no-password")
+    assert "Vietnam" in index_html(cfg) and 'id="postcard-sealed"' not in index_html(cfg)

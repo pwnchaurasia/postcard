@@ -55,6 +55,8 @@ included, and link previews show nothing but "🔒 Sealed postcard". Single note
 [cyan]postcard index[/cyan]                 upload the page listing everything live (path from .postcard/config.toml → \\[index] path)
 [cyan]postcard index --new[/cyan]           move it to a new secret path (the old one stops working)
 [cyan]postcard index --open[/cyan]
+[cyan]postcard index --password[/cyan]      ask for a password before showing the list (run again to change it)
+[cyan]postcard index --no-password[/cyan]
 
 It updates itself on every publish / unpublish / rotate / expiry. Dots mark what changed since your last
 visit; 🔒 and ⏳ mark sealed and expiring pages; a search box filters everything."""),

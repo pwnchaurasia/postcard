@@ -246,7 +246,14 @@ rotate, so taken-down pages disappear from it.
   Obsidian (the badge copies the full link).
 * **⬇ Save all for offline** downloads every listed page to your phone (see below).
 
-Like every Postcard page it's unlisted, not private: anyone with the URL sees the whole list.
+* **Password:** `postcard index --password` encrypts the list. Without the password the page shows only a 🔒
+  box, and the titles and links aren't readable even in its source. The password is kept in your Mac's Keychain,
+  so publishes and Airmail keep updating the index without asking. On another Mac, run `postcard index --password`
+  once; until then it leaves the index as it is rather than uploading it unprotected.
+  `postcard index --no-password` removes it.
+
+Without a password it's unlisted, not private: anyone with the URL sees the whole list. With one, they also need
+the password to see the list. The pages it links to stay unlisted, as always.
 
 ## Reading offline (phone home screen)
 

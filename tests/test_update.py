@@ -133,3 +133,9 @@ def test_missing_dependency_gives_the_fix_not_a_traceback(monkeypatch, capsys):
     assert e.value.code == 1
     out = capsys.readouterr().err
     assert "cryptography" in out and ("uv tool" in out or "uv sync" in out or "pip" in out)
+
+
+def test_version_flag(run):
+    for flag in ("--version", "-V"):
+        r = run(flag)
+        assert r.exit_code == 0 and r.output.strip() == f"postcard {__version__}"

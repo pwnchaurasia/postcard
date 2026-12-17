@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import json
 import os
 import re
@@ -85,10 +86,10 @@ def key_lock_from_url(url: str | None) -> Lock | None:
     return Lock("key", unb64u(m.group(1))) if m else None
 
 
-def password_lock(password: str) -> Lock:
+def password_lock(password: str, salt: bytes | None = None) -> Lock:
     if len(password) < 6:
         raise PostcardError("Use a password of at least 6 characters.")
-    salt = os.urandom(16)
+    salt = salt or os.urandom(16)
     key = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PBKDF2_ITERATIONS, dklen=32)
     return Lock("password", key, salt)
 
@@ -133,6 +134,7 @@ LOCK_JS = r"""
           .catch(function () {});
       });
       box.replaceWith(tpl.content);
+      document.dispatchEvent(new Event("postcard:unlocked"));  // scripts outside the seal (e.g. the index) start now
       document.title = (document.querySelector(".inline-title, h1") || {}).textContent || document.title;
       try { crypto.subtle.exportKey("raw", key).then(function (raw) {
         sessionStorage.setItem("postcard-key-" + id, btoa(String.fromCharCode.apply(null, new Uint8Array(raw)))); }); } catch (e) {}
@@ -152,24 +154,25 @@ LOCK_JS = r"""
     }
     form.hidden = false; pw.focus();
     form.addEventListener("submit", function (e) {
-      e.preventDefault(); fail("Opening…");
+      e.preventDefault(); fail("Opening…"); msg.className = "";
       crypto.subtle.importKey("raw", new TextEncoder().encode(pw.value), "PBKDF2", false, ["deriveKey"])
         .then(function (base) { return crypto.subtle.deriveKey({ name: "PBKDF2", salt: b64(env.salt), iterations: env.iter, hash: "SHA-256" },
           base, { name: "AES-GCM", length: 256 }, true, ["decrypt"]); })
-        .then(open).catch(function () { fail("Wrong password."); pw.select(); });
+        .then(open).catch(function () { fail("Wrong password. Try again."); msg.className = "err"; pw.select(); });
     });
   });
 })();
 """
 
 
-def sealed_html(lock: Lock, inner_html: str, mimes: dict[str, str]) -> str:
-    prompt = "This postcard is sealed with a password." if lock.mode == "password" else "Opening sealed postcard…"
+def sealed_html(lock: Lock, inner_html: str, mimes: dict[str, str], title: str = "Sealed postcard") -> str:
+    prompt = "Enter the password to open it." if lock.mode == "password" else "Opening…"
     return (
-        '<div class="postcard-lock" id="postcard-lock"><div class="postcard-lock-icon">🔒</div>'
+        '<div class="postcard-lock" id="postcard-lock"><div class="postcard-lock-card">'
+        f'<div class="postcard-lock-icon">🔒</div><div class="postcard-lock-title">{html.escape(title)}</div>'
         f'<p id="postcard-lock-msg">{prompt}</p>'
         '<form id="postcard-lock-form" hidden><input type="password" id="postcard-pw" placeholder="Password" '
-        'autocomplete="current-password" required><button type="submit">Open</button></form></div>'
+        'autocomplete="current-password" required><button type="submit">Open</button></form></div></div>'
         f'<script id="postcard-sealed" type="application/json">{lock.envelope(inner_html, mimes)}</script>'
         f"<script>{LOCK_JS}</script>"
     )

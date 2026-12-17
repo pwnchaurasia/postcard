@@ -65,6 +65,20 @@ app = typer.Typer(
 themes_app = typer.Typer(help="Obsidian themes to publish with.", no_args_is_help=True)
 plugin_app = typer.Typer(help="The Postcard Bridge plugin inside Obsidian.", no_args_is_help=True)
 server_app = typer.Typer(help="Server setup helpers.", no_args_is_help=True)
+
+
+def _show_version(value: bool) -> None:
+    if value:
+        print(f"postcard {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _root(version: Annotated[bool, typer.Option("--version", "-V", is_eager=True, callback=_show_version,
+                                                help="Show the version and exit.")] = False) -> None:
+    pass
+
+
 app.add_typer(themes_app, name="themes")
 app.add_typer(plugin_app, name="plugin")
 app.add_typer(server_app, name="server")
@@ -196,15 +210,32 @@ def _upload_index(cfg: Config, remote: Remote, registry: dict) -> None:
     """Upload the index at the configured path. If the path changed since the last upload (it's recorded in the
     server registry), the old one is deleted so only one index URL ever works."""
     path = pindex.check_path(cfg.index_path)
+    lk = _index_lock(registry)
     site = fresh_site_dir("index")
     manifest, icon = pindex.build_assets(site, path)
-    remote.upload_index(pindex.render_index(registry, cfg.base_url, manifest, icon), path, site / "_s")
+    remote.upload_index(pindex.render_index(registry, cfg.base_url, manifest, icon, lock=lk), path, site / "_s")
     old = registry.get("index_path")
     if old != path:
         if old and pindex.PATH_RE.match(old) and old not in registry["pages"]:
             remote.run(f"rm -rf {shlex.quote(remote.path('site', old))}")
         registry["index_path"] = path
         remote.write_registry(registry)
+
+
+INDEX_KEYCHAIN = "postcard-index"
+
+
+def _index_lock(registry: dict) -> plock.Lock | None:
+    """The index's password lock, if it has one. The "sealed" flag lives in the server registry (so every laptop
+    knows), the password in this Mac's Keychain. Never falls back to an open index."""
+    if not registry.get("index_sealed"):
+        return None
+    password = plock.keychain_get(INDEX_KEYCHAIN)
+    if password is None:
+        raise PostcardError("The index is password-protected, but its password isn't in this Mac's Keychain.\n"
+                            "  → run `postcard index --password` to set it here.")
+    # Same salt every time: the browser's remembered key (this tab session) keeps working after each update.
+    return plock.password_lock(password, plock.unb64u(registry["index_salt"]))
 
 
 def _choose_id(note: Note, registry: dict, *, restore: bool, force: bool, yes: bool, content_hash: str) -> tuple[str, str]:
@@ -1029,11 +1060,29 @@ def guide(topic: Annotated[Optional[str], typer.Argument(help="publish, airmail,
 def index_cmd(
     new: Annotated[bool, typer.Option("--new", help="Move the index to a new random path; the old one stops working.")] = False,
     open_: Annotated[bool, typer.Option("--open", "-o", help="Open it in the browser.")] = False,
+    password: Annotated[bool, typer.Option("--password", help="Ask for a password before showing the list (or change it).")] = False,
+    no_password: Annotated[bool, typer.Option("--no-password", help="Remove the password.")] = False,
 ):
-    """Upload the private page that links to everything live (set up on first run). Kept up to date automatically."""
+    """Upload the private page that links to everything live (set up on first run). Kept up to date automatically.
+
+    With --password the list is encrypted: without the password the page shows only a 🔒 box.
+    The password is kept in your Mac's Keychain, so publishes and Airmail keep the index up to date without asking.
+    """
     cfg = load_config(find_vault(Path.cwd()))
     remote = Remote.from_config(cfg)
     registry = _registry(remote)
+    if password and no_password:
+        raise PostcardError("Pick one: --password or --no-password.")
+    if password:
+        pw = Prompt.ask("Password for the index", password=True)
+        if Prompt.ask("Repeat it", password=True) != pw:
+            raise PostcardError("The passwords don't match.")
+        lk = plock.password_lock(pw)  # checks the length
+        plock.keychain_set(INDEX_KEYCHAIN, pw)
+        registry["index_sealed"], registry["index_salt"] = True, plock.b64u(lk.salt or b"")
+    elif no_password:
+        registry.pop("index_sealed", None)
+        registry.pop("index_salt", None)
     if cfg.index_path:
         pindex.check_path(cfg.index_path)
     if new or not cfg.index_path:
@@ -1044,6 +1093,12 @@ def index_cmd(
         console.print(f"[green]✓[/green] Index path saved in {cfg.config_path.name}: [bold]{path}[/bold]")
     with console.status(f"Uploading to {remote.host}…"):
         _upload_index(cfg, remote, registry)
+        if password or no_password:
+            remote.write_registry(registry)
+    if password:
+        console.print("[green]✓[/green] Index sealed with a password [dim](saved in your Keychain)[/dim]")
+    elif no_password:
+        console.print("[green]✓[/green] Index password removed")
     url = f"{cfg.base_url.rstrip('/')}/{cfg.index_path}"
     live = sum(1 for p in registry["pages"].values() if p.get("status") == "live")
     copied = _copy(url)

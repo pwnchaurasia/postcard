@@ -151,12 +151,18 @@ body.postcard .workspace-split.postcard-sidebar {
 .postcard-nohit { padding: 8px; color: var(--text-faint); font-size: var(--font-ui-small, 13px); }
 
 /* ---- Sealed (locked) pages ------------------------------------------------------------------- */
-.postcard-lock { text-align: center; padding: 18vh 0 4em; color: var(--text-muted); }
-.postcard-lock-icon { font-size: 3em; }
-.postcard-lock form { display: flex; gap: 8px; justify-content: center; margin-top: 1em; }
+.postcard-lock { min-height: 80vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+.postcard-lock-card { width: 100%; max-width: 340px; padding: 32px 28px 28px; text-align: center; border-radius: 14px;
+  background: var(--background-secondary); border: 1px solid var(--background-modifier-border); box-shadow: 0 12px 40px rgba(0, 0, 0, .25); }
+.postcard-lock-icon { font-size: 2.2em; line-height: 1; }
+.postcard-lock-title { margin-top: 12px; font-size: 1.15em; font-weight: 600; color: var(--text-normal); }
+.postcard-lock p { margin: 6px 0 20px; font-size: .9em; color: var(--text-muted); }
+.postcard-lock p.err { color: #f85149; }
+.postcard-lock form { display: flex; flex-direction: column; gap: 10px; margin: 0; }
 .postcard-lock form[hidden] { display: none; }
-.postcard-lock input {
-  padding: 8px 12px; font: inherit; color: var(--text-normal); background: var(--background-secondary);
-  border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s, 6px); min-width: 0; width: 220px;
-}
-.postcard-lock button { padding: 8px 16px; font: inherit; cursor: pointer; }
+.postcard-lock input { width: 100%; margin: 0; padding: 10px 12px; font: inherit; color: var(--text-normal); background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border); border-radius: 8px; box-sizing: border-box; }
+.postcard-lock input:focus { outline: 2px solid var(--interactive-accent); outline-offset: -1px; border-color: transparent; }
+.postcard-lock button { width: 100%; padding: 10px; font: inherit; font-weight: 600; color: #fff; background: var(--interactive-accent);
+  border: 0; border-radius: 8px; cursor: pointer; }
+.postcard-lock button:hover { filter: brightness(1.1); }
