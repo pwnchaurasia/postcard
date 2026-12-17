@@ -33,12 +33,170 @@ __export(main_exports, {
   default: () => PostcardBridge
 });
 module.exports = __toCommonJS(main_exports);
+var import_obsidian2 = require("obsidian");
+
+// src/badge.ts
 var import_obsidian = require("obsidian");
 var fs = __toESM(require("fs"));
 var os = __toESM(require("os"));
 var path = __toESM(require("path"));
+var AIRMAIL = ".postcard/airmail.json";
+var FOLDERS = ".postcard/folders.json";
+var AGENT_PLIST = path.join(os.homedir(), "Library", "LaunchAgents", "dev.postcard.airmail.plist");
+var PostcardBadge = class {
+  // created in load()
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.current = null;
+  }
+  load() {
+    const { app } = this.plugin;
+    this.el = this.plugin.addStatusBarItem();
+    this.el.addClass("mod-clickable");
+    this.plugin.registerDomEvent(this.el, "click", () => this.onClick());
+    this.plugin.registerEvent(app.workspace.on("file-open", () => this.refresh()));
+    this.plugin.registerEvent(
+      app.metadataCache.on("changed", (f) => {
+        if (f === app.workspace.getActiveFile()) this.refresh();
+      })
+    );
+    this.plugin.registerInterval(window.setInterval(() => this.refresh(), 3e4));
+    app.workspace.onLayoutReady(() => this.refresh());
+    this.plugin.addCommand({
+      id: "copy-link",
+      name: "Copy this note's Postcard link",
+      checkCallback: (checking) => {
+        if (!this.current?.url) return false;
+        if (!checking) this.copy(this.current.url);
+        return true;
+      }
+    });
+    this.plugin.addCommand({
+      id: "airmail-toggle-note",
+      name: "Airmail: turn on/off for this note",
+      checkCallback: (checking) => {
+        const f = app.workspace.getActiveFile();
+        if (!f || f.extension !== "md") return false;
+        if (!checking) void this.toggle(f.path, "note");
+        return true;
+      }
+    });
+    this.plugin.addCommand({
+      id: "airmail-toggle-folder",
+      name: "Airmail: turn on/off for this note's folder",
+      checkCallback: (checking) => {
+        const f = app.workspace.getActiveFile();
+        if (!f?.parent || f.parent.isRoot()) return false;
+        if (!checking) void this.toggle(f.parent.path, "folder");
+        return true;
+      }
+    });
+  }
+  async readJson(p) {
+    try {
+      return JSON.parse(await this.plugin.app.vault.adapter.read(p));
+    } catch {
+      return null;
+    }
+  }
+  async refresh() {
+    const f = this.plugin.app.workspace.getActiveFile();
+    this.current = f ? await this.stateFor(f) : null;
+    if (!this.current) {
+      this.el.setText("");
+      this.el.hide();
+      return;
+    }
+    this.el.show();
+    this.el.setText(this.current.text);
+    this.el.setAttr("aria-label", this.current.tooltip);
+    this.el.setAttr("data-tooltip-position", "top");
+  }
+  async stateFor(f) {
+    const fm = this.plugin.app.metadataCache.getFileCache(f)?.frontmatter;
+    const airmail = (await this.readJson(AIRMAIL))?.items ?? {};
+    const folders = await this.readJson(FOLDERS) ?? {};
+    let url = null;
+    const parts = [];
+    const tips = [];
+    if (fm?.postcard_status === "live" && typeof fm.postcard_url === "string") {
+      url = fm.postcard_url;
+      parts.push(url.includes("#k=") ? "\u{1F512} live" : "\u{1F517} live");
+    } else {
+      for (const [rel, st] of Object.entries(folders)) {
+        const pageUrl = st.status === "live" ? st.pages?.[f.path] : void 0;
+        if (pageUrl) {
+          url = pageUrl;
+          parts.push(`\u{1F4C1} live in ${rel.split("/").pop()}`);
+          break;
+        }
+      }
+    }
+    if (url) tips.push(`${url}
+Click to copy`);
+    const own = airmail[f.path];
+    const folderEntry = Object.entries(airmail).find(([rel, it]) => it.kind === "folder" && f.path.startsWith(rel + "/"));
+    const item = own ?? folderEntry?.[1];
+    let held = null;
+    if (item) {
+      const via = own ? "" : ` (folder ${folderEntry[0].split("/").pop()})`;
+      const status = item.status ?? "new";
+      parts.push(status === "held" ? "\u2708\uFE0F held \u26A0" : status === "error" ? "\u2708\uFE0F error" : status === "waiting" ? "\u2708\uFE0F waiting" : "\u2708\uFE0F");
+      tips.push(`Airmail${via}: ${status}${item.message ? ` \u2014 ${item.message}` : ""}`);
+      if (status === "held" || status === "error") held = item.message || status;
+    }
+    if (!parts.length) return null;
+    return { text: parts.join("  "), tooltip: tips.join("\n"), url, held };
+  }
+  onClick() {
+    const s = this.current;
+    if (!s) return;
+    if (s.url) this.copy(s.url);
+    if (s.held) {
+      const f = this.plugin.app.workspace.getActiveFile();
+      new import_obsidian.Notice(`\u2708\uFE0F Airmail is holding this: ${s.held}
+
+Review it in Terminal:
+postcard publish "${f?.path ?? ""}"`, 12e3);
+    }
+  }
+  copy(url) {
+    navigator.clipboard.writeText(url);
+    new import_obsidian.Notice(url.includes("#k=") ? "\u{1F512} Sealed link copied (the key is in it)" : "\u{1F4EE} Postcard link copied");
+  }
+  async toggle(rel, kind) {
+    const adapter = this.plugin.app.vault.adapter;
+    const data = await this.readJson(AIRMAIL) ?? { items: {} };
+    data.items = data.items ?? {};
+    const name = rel.split("/").pop();
+    if (data.items[rel]) {
+      delete data.items[rel];
+      new import_obsidian.Notice(`\u2708\uFE0F ${name} is off Airmail. Its page stays live.`);
+    } else {
+      data.items[rel] = { kind, since: localIso(), last_hash: null, status: "new", message: "" };
+      let msg = `\u2708\uFE0F ${name} is on Airmail: it goes out ~10 min after you stop editing.`;
+      if (import_obsidian.Platform.isMacOS && !fs.existsSync(AGENT_PLIST)) {
+        msg += "\n\nThe background job isn't running yet. Run once in Terminal:\npostcard airmail start";
+      }
+      new import_obsidian.Notice(msg, 1e4);
+    }
+    if (!await adapter.exists(".postcard")) await adapter.mkdir(".postcard");
+    await adapter.write(AIRMAIL, JSON.stringify(data, null, 2));
+    await this.refresh();
+  }
+};
+function localIso() {
+  const d = /* @__PURE__ */ new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+// src/main.ts
+var fs2 = __toESM(require("fs"));
+var os2 = __toESM(require("os"));
+var path2 = __toESM(require("path"));
 var ASSET_TOKEN = "__POSTCARD_ASSET__/";
-var CACHE_ROOT = path.join(os.homedir(), ".cache", "postcard") + path.sep;
+var CACHE_ROOT = path2.join(os2.homedir(), ".cache", "postcard") + path2.sep;
 var STRIP_SELECTORS = [
   ".markdown-embed-link",
   ".edit-block-button",
@@ -50,7 +208,7 @@ var STRIP_SELECTORS = [
   ".mod-header",
   ".mod-footer"
 ];
-var PostcardBridge = class extends import_obsidian.Plugin {
+var PostcardBridge = class extends import_obsidian2.Plugin {
   constructor() {
     super(...arguments);
     this.busy = Promise.resolve();
@@ -60,29 +218,30 @@ var PostcardBridge = class extends import_obsidian.Plugin {
       this.busy = this.busy.then(() => this.handle(params.req)).catch(() => {
       });
     });
+    new PostcardBadge(this).load();
   }
   async handle(reqPath) {
     if (!reqPath) return;
-    const resolved = path.resolve(reqPath);
-    if (!resolved.startsWith(CACHE_ROOT) || !fs.existsSync(resolved)) {
-      new import_obsidian.Notice("Postcard: ignored a render request from outside the postcard cache.");
+    const resolved = path2.resolve(reqPath);
+    if (!resolved.startsWith(CACHE_ROOT) || !fs2.existsSync(resolved)) {
+      new import_obsidian2.Notice("Postcard: ignored a render request from outside the postcard cache.");
       return;
     }
-    const req = JSON.parse(fs.readFileSync(resolved, "utf8"));
-    const out = path.resolve(req.out);
+    const req = JSON.parse(fs2.readFileSync(resolved, "utf8"));
+    const out = path2.resolve(req.out);
     if (!out.startsWith(CACHE_ROOT)) return;
-    fs.mkdirSync(path.join(out, "assets"), { recursive: true });
-    writeJson(path.join(out, "ack.json"), {
+    fs2.mkdirSync(path2.join(out, "assets"), { recursive: true });
+    writeJson(path2.join(out, "ack.json"), {
       ok: true,
       plugin: this.manifest.version,
       obsidian: this.app.appVersion ?? null
     });
     try {
       await new Renderer(this.app, req, out).run();
-      writeJson(path.join(out, "done.json"), { ok: true });
+      writeJson(path2.join(out, "done.json"), { ok: true });
     } catch (e) {
       console.error("Postcard render failed", e);
-      writeJson(path.join(out, "done.json"), { ok: false, error: String(e?.stack ?? e) });
+      writeJson(path2.join(out, "done.json"), { ok: false, error: String(e?.stack ?? e) });
     }
   }
 };
@@ -97,9 +256,9 @@ var Renderer = class {
   }
   async run() {
     const file = this.app.vault.getAbstractFileByPath(this.req.file);
-    if (!(file instanceof import_obsidian.TFile)) throw new Error(`Note not found in vault: ${this.req.file}`);
+    if (!(file instanceof import_obsidian2.TFile)) throw new Error(`Note not found in vault: ${this.req.file}`);
     const raw = await this.app.vault.read(file);
-    const body = raw.slice((0, import_obsidian.getFrontMatterInfo)(raw).contentStart);
+    const body = raw.slice((0, import_obsidian2.getFrontMatterInfo)(raw).contentStart);
     const host = document.body.createDiv();
     host.setAttr(
       "style",
@@ -109,17 +268,17 @@ var Renderer = class {
       cls: "markdown-preview-view markdown-rendered is-readable-line-width allow-fold-headings show-indentation-guide"
     });
     const sizer = view.createDiv({ cls: "markdown-preview-sizer markdown-preview-section" });
-    const component = new import_obsidian.Component();
+    const component = new import_obsidian2.Component();
     component.load();
     try {
-      await import_obsidian.MarkdownRenderer.render(this.app, body, sizer, file.path, component);
+      await import_obsidian2.MarkdownRenderer.render(this.app, body, sizer, file.path, component);
       await settle(sizer, this.req.settle_ms, this.req.timeout_ms);
       if (sizer.querySelector("canvas")) await sleep(1500);
       this.freeze(sizer, file);
       await this.collectMedia(sizer);
-      fs.writeFileSync(path.join(this.out, "content.html"), sizer.innerHTML);
-      if (!this.req.skip_css) fs.writeFileSync(path.join(this.out, "styles.css"), await this.collectCss());
-      writeJson(path.join(this.out, "meta.json"), {
+      fs2.writeFileSync(path2.join(this.out, "content.html"), sizer.innerHTML);
+      if (!this.req.skip_css) fs2.writeFileSync(path2.join(this.out, "styles.css"), await this.collectCss());
+      writeJson(path2.join(this.out, "meta.json"), {
         body_class: bodyClass(this.req.mode),
         body_style: document.body.getAttribute("style") ?? "",
         warnings: this.warnings
@@ -186,7 +345,7 @@ var Renderer = class {
     }
     const fm = dest ? this.app.metadataCache.getFileCache(dest)?.frontmatter : void 0;
     if (fm?.postcard_status === "live" && typeof fm.postcard_url === "string") {
-      a.href = fm.postcard_url + anchor;
+      a.href = fm.postcard_url.replace(/#k=[A-Za-z0-9_-]+$/, "") + anchor;
       return;
     }
     const span = createSpan({ cls: "internal-link postcard-unpublished-link", text: a.textContent ?? "" });
@@ -237,8 +396,8 @@ var Renderer = class {
     }
     const extra = [this.req.theme_css, ...this.req.snippet_css].filter((p) => !!p);
     for (const file of extra) {
-      const text = fs.readFileSync(file, "utf8");
-      parts.push(await this.inlineCssUrls(text, "file://" + path.dirname(file) + "/"));
+      const text = fs2.readFileSync(file, "utf8");
+      parts.push(await this.inlineCssUrls(text, "file://" + path2.dirname(file) + "/"));
     }
     return parts.join("\n\n");
   }
@@ -246,18 +405,18 @@ var Renderer = class {
     const internals = this.app;
     const base = internals.vault.adapter.getBasePath?.();
     if (!base) return [];
-    const configDir = path.join(base, this.app.vault.configDir);
+    const configDir = path2.join(base, this.app.vault.configDir);
     const texts = [];
     const theme = internals.vault.getConfig?.("cssTheme");
     if (typeof theme === "string" && theme) {
-      const p = path.join(configDir, "themes", theme, "theme.css");
-      if (fs.existsSync(p)) texts.push(fs.readFileSync(p, "utf8").trim());
+      const p = path2.join(configDir, "themes", theme, "theme.css");
+      if (fs2.existsSync(p)) texts.push(fs2.readFileSync(p, "utf8").trim());
     }
     const snippets = internals.vault.getConfig?.("enabledCssSnippets");
     if (Array.isArray(snippets)) {
       for (const s of snippets) {
-        const p = path.join(configDir, "snippets", `${s}.css`);
-        if (fs.existsSync(p)) texts.push(fs.readFileSync(p, "utf8").trim());
+        const p = path2.join(configDir, "snippets", `${s}.css`);
+        if (fs2.existsSync(p)) texts.push(fs2.readFileSync(p, "utf8").trim());
       }
     }
     return texts;
@@ -286,7 +445,7 @@ var Renderer = class {
   writeAsset(bytes, ext, source) {
     if (source && this.assetsBySource.has(source)) return this.assetsBySource.get(source);
     const name = `${++this.assetCount}.${ext || "bin"}`;
-    fs.writeFileSync(path.join(this.out, "assets", name), bytes);
+    fs2.writeFileSync(path2.join(this.out, "assets", name), bytes);
     if (source) this.assetsBySource.set(source, name);
     return name;
   }
@@ -299,11 +458,11 @@ async function readResource(src) {
   const url = new URL(src);
   if (url.protocol === "file:" || url.protocol === "app:" && url.host !== "obsidian.md") {
     const file = decodeURIComponent(url.pathname);
-    return { bytes: fs.readFileSync(file), ext: path.extname(file).slice(1).toLowerCase(), sourceFile: file };
+    return { bytes: fs2.readFileSync(file), ext: path2.extname(file).slice(1).toLowerCase(), sourceFile: file };
   }
   const res = await fetch(src);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const ext = path.extname(url.pathname).slice(1).toLowerCase() || extFromMime(res.headers.get("content-type") ?? "");
+  const ext = path2.extname(url.pathname).slice(1).toLowerCase() || extFromMime(res.headers.get("content-type") ?? "");
   return { bytes: new Uint8Array(await res.arrayBuffer()), ext };
 }
 function bodyClass(mode) {
@@ -354,6 +513,6 @@ function extFromMime(mime) {
   return map[m] ?? "bin";
 }
 function writeJson(file, data) {
-  fs.writeFileSync(file + ".tmp", JSON.stringify(data, null, 2));
-  fs.renameSync(file + ".tmp", file);
+  fs2.writeFileSync(file + ".tmp", JSON.stringify(data, null, 2));
+  fs2.renameSync(file + ".tmp", file);
 }

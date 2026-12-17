@@ -112,16 +112,17 @@ the output of `postcard server nginx`.
 
 | Command | What it does |
 |---|---|
-| `postcard publish <note or folder>` | Publish, or update if already live (asks first; skips if nothing changed). `--theme`, `--mode`, `--open`, `--force`, `--restore`, `-y` |
+| `postcard publish <note or folder>` | Publish, or update if already live (asks first; skips if nothing changed). `--airmail`, `--expires 7d`, `--lock` / `--password` / `--unlock`, `--theme`, `--mode`, `--open`, `--force`, `--restore`, `-y` |
 | `postcard preview <note or folder>` | Same render, served on `localhost`. Nothing is uploaded. |
 | `postcard unpublish <note, folder or id>` | Take it down. The link stops working (kept in server trash for 30 days). |
 | `postcard rotate <note or folder>` | Give it a new link and kill the old one ("sent it to the wrong person"). |
 | `postcard list [--all]` | Everything that's live, from the server registry. Folders show as `📁 Name (n)`. |
 | `postcard status <note or folder>` | Live? Changed since publishing? |
 | `postcard open <note or folder>` | Open the live page. |
+| `postcard airmail on` / `off <note or folder>` | Keep it updated automatically (see [Airmail](#airmail-)). Also `airmail list`, `start`, `stop`, `run`. |
 | `postcard index [--new]` | Your private page linking to everything live (see below). `--new` moves it to a new secret path. |
 | `postcard themes list` / `add "<name>"` | Themes you can publish with; download any community theme. |
-| `postcard server nginx` / `setup` / `home` | Print the nginx config / create the server folders / upload the landing page. |
+| `postcard server nginx` / `setup` / `home` | Print the nginx config / create the server folders / upload the landing page and offline-reading worker. |
 | `postcard plugin install` | Install or update the Obsidian plugin in your vault (then reload Obsidian). |
 | `postcard doctor` | Vault, plugin, SSH, server, DNS, HTTPS checks. |
 
@@ -142,9 +143,77 @@ Send one link instead of twenty. `postcard publish "Study/Deployment"` publishes
   folder become plain text, unless that note is published on its own.
 * **Notes that fail the safety checks are skipped** with a warning; the rest still publish.
 * **Fast republishing:** only notes that changed are re-rendered.
+* **Search:** the sidebar has a search box that searches every note's full text, not just titles. Results jump
+  to the matching text. It's a small file next to the pages, so it needs no server code.
 
 The links for a folder follow the same rules as single notes: one link for the whole folder, plus a stable sub-link
 per page (`/<id>/<page>`) if you want to point someone at a specific note.
+
+## Airmail ✈️
+
+Notes and folders that publish themselves. Put something on Airmail and it goes out **10 minutes after you stop
+editing**, so your study notes stay current without you running anything.
+
+```bash
+postcard publish "02 - Study/AI" --airmail     # publish now, keep it updated
+postcard airmail on  "02 - Study/AI"           # …or start later
+postcard airmail off "02 - Study/AI"           # stop (the page stays live)
+postcard airmail list                          # what's on Airmail and how each one is doing
+```
+
+* A background job (`launchd`, every 5 minutes) checks each item. Unchanged notes cost nothing: no render, no
+  upload, no SSH. A folder re-renders only the notes you changed. It starts automatically the first time you
+  put something on Airmail; `postcard airmail stop` / `start` control it. Log: `~/Library/Logs/postcard-airmail.log`.
+* **Obsidian has to be open** (it does the rendering). If it's closed, Airmail waits instead of launching it.
+* **You get a macOS notification** when something goes out, or when it can't.
+* **Safety:** a note with a real secret (private key, API token) or `#private` never goes out by itself; you
+  get a notification instead. A *warning* (phone number, email, `API_KEY=…` line) that you haven't accepted
+  before opens a dialog: **Hold** or **Publish anyway**. See [Accepting warnings](#accepting-warnings).
+* Unpublishing (or an expired link) takes the item off Airmail, so it can never quietly come back.
+* Settings, in `.postcard/config.toml`:
+  ```toml
+  [airmail]
+  quiet_minutes = 10      # how long after your last edit
+  interval_minutes = 5    # how often the background job checks (then: postcard airmail start)
+  ```
+* macOS only for now; the Obsidian side already works on Windows.
+
+## Accepting warnings
+
+Sometimes you *want* to publish a phone number. When you say yes (at the `Publish anyway?` prompt or in the
+Airmail dialog), Postcard remembers **exactly those values for that note** in `.postcard/accepted.json`
+(hashed, so the file doesn't contain them). Next time they show as `(accepted)` and don't ask again. A
+**different** number, email or credential line in the same note asks again. Errors (real secrets, `#private`)
+can't be accepted.
+
+## Expiring links
+
+```bash
+postcard publish "Trip plan.md" --expires 7d          # also 24h, 2w, 30m, or a date: 2026-12-31
+postcard publish "Trip plan.md" --expires never       # remove the expiry
+```
+
+The page shows "link expires …" under the title. When the time comes, the Airmail background job takes it down
+(same as `unpublish`). Updating a page keeps its expiry. `list`, `publish` and the job all clean up expired
+links, so they come down within minutes as long as your Mac is on.
+
+## Sealed pages 🔒
+
+For notes more sensitive than "unlisted" covers. The page is **encrypted on your Mac** and decrypted in the
+reader's browser, so the server, its logs and its backups only ever hold scrambled bytes (images included).
+
+```bash
+postcard publish "Passport copies.md" --lock       # the key travels in the link: …/slug#k=…
+postcard publish "Passport copies.md" --password   # readers type a password (kept in your Keychain)
+postcard publish "Passport copies.md" --unlock     # back to a normal page
+```
+
+* `--lock`: share the **whole** link. Browsers never send the `#k=…` part to the server. The link in the note's
+  frontmatter (and in the Obsidian badge) includes the key; the server registry and the index page don't.
+* `--password`: the key is derived from the password (PBKDF2, 600k rounds). It's saved in your macOS Keychain so
+  updates and Airmail don't ask again.
+* The page's title, description and preview image are hidden too (link previews show "🔒 Sealed postcard").
+* Single notes only for now, not folders.
 
 ## Links: when does the id change?
 
@@ -167,7 +236,34 @@ rotate, so taken-down pages disappear from it.
   block that `postcard server nginx` prints. Shorter or wordier paths are easier to guess, so keep it unusual.
 * **Leaked it?** `postcard index --new` moves it to a new random path and deletes the old one.
 
+* **What's new:** pages (and pages inside folders) that changed since your last visit get a dot. "Last visit" is
+  remembered by your browser only.
+* **🔒 / ⏳** mark sealed pages and links that expire. Sealed pages are listed without their key: open them from
+  Obsidian (the badge copies the full link).
+* **⬇ Save all for offline** downloads every listed page to your phone (see below).
+
 Like every Postcard page it's unlisted, not private: anyone with the URL sees the whole list.
+
+## Reading offline (phone home screen)
+
+Every page can be added to your phone's home screen (Safari: Share → Add to Home Screen) and works without a
+signal. Opening a folder saves all of its pages; the index's **Save all for offline** button saves everything.
+Pages refresh whenever you're online, and a page you unpublish disappears from phones the next time they're
+online. Set up once:
+
+1. `postcard server nginx` prints a `location = /sw.js` block. Add it to your site config, then
+   `nginx -t && systemctl reload nginx`.
+2. `postcard server home` uploads the offline worker (with the landing page).
+
+Without these two steps everything still works; pages just aren't saved for offline.
+
+## In Obsidian
+
+The Postcard Bridge plugin (0.3+) adds a status-bar badge to every note: **🔗 live**, **🔒 live**, **📁 live in
+Deployment** (a note inside a published folder), **✈️** (on Airmail), **✈️ held ⚠** (Airmail is waiting for you).
+Click it to copy the link. Commands (Cmd+P): *Copy this note's Postcard link*, *Airmail: turn on/off for this
+note*, *Airmail: turn on/off for this note's folder*. Update it with `postcard plugin install`, then reload
+Obsidian.
 
 ## The landing page
 

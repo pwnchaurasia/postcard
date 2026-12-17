@@ -8,6 +8,7 @@
  *   3. We write    ack.json (got it) … content.html, styles.css, assets/*, meta.json … done.json (last)
  */
 import { App, Component, MarkdownRenderer, Notice, Plugin, TFile, getFrontMatterInfo } from "obsidian";
+import { PostcardBadge } from "./badge";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -49,6 +50,7 @@ export default class PostcardBridge extends Plugin {
 			// Render jobs run one at a time; they share the off-screen container.
 			this.busy = this.busy.then(() => this.handle(params.req)).catch(() => {});
 		});
+		new PostcardBadge(this).load();
 	}
 
 	private async handle(reqPath: string | undefined) {
@@ -202,7 +204,8 @@ class Renderer {
 		}
 		const fm = dest ? this.app.metadataCache.getFileCache(dest)?.frontmatter : undefined;
 		if (fm?.postcard_status === "live" && typeof fm.postcard_url === "string") {
-			a.href = fm.postcard_url + anchor;
+			// Never copy a sealed page's key (#k=…) into another page: that HTML lives on the server.
+			a.href = fm.postcard_url.replace(/#k=[A-Za-z0-9_-]+$/, "") + anchor;
 			return;
 		}
 		// Not published: keep the text, drop the link, so private note names don't become URLs.

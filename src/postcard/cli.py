@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shlex
 import socket
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import urllib.request
 import webbrowser
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Optional
@@ -19,7 +21,8 @@ from rich.panel import Panel
 from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.table import Table
 
-from . import __version__, core
+from . import __version__, airmail, core, risk
+from . import lock as plock
 from . import folders as fold
 from . import index as pindex
 from .build import BuildResult
@@ -47,7 +50,7 @@ from .render import (
 )
 from .themes import add_theme, installed_themes, resolve_theme, snippet_paths
 from .validate import Report, validate
-from .vault import Note, VaultIndex, find_notes, icloud_placeholder, read_note
+from .vault import Note, VaultIndex, find_notes, icloud_placeholder, now_iso, read_note
 
 app = typer.Typer(
     help="Share single Obsidian notes as unlisted pages on your own server.",
@@ -122,15 +125,6 @@ def _resolve_target(query: str) -> tuple[Config, Path]:
     return load_config(vault), shown[pick - 1]
 
 
-def _show_report(report: Report) -> None:
-    for m in report.info:
-        console.print(f"[blue]ℹ[/blue] {m}")
-    for m in report.warnings:
-        console.print(f"[yellow]⚠[/yellow] {m}")
-    for m in report.errors:
-        console.print(f"[red]✗[/red] {m}")
-
-
 def _show_build(result: BuildResult) -> None:
     for w in result.warnings:
         console.print(f"[yellow]⚠[/yellow] {w}")
@@ -181,7 +175,9 @@ def _upload_index(cfg: Config, remote: Remote, registry: dict) -> None:
     """Upload the index at the configured path. If the path changed since the last upload (it's recorded in the
     server registry), the old one is deleted so only one index URL ever works."""
     path = pindex.check_path(cfg.index_path)
-    remote.upload_index(pindex.render_index(registry, cfg.base_url), path)
+    site = fresh_site_dir("index")
+    manifest, icon = pindex.build_assets(site, path)
+    remote.upload_index(pindex.render_index(registry, cfg.base_url, manifest, icon), path, site / "_s")
     old = registry.get("index_path")
     if old != path:
         if old and pindex.PATH_RE.match(old) and old not in registry["pages"]:
@@ -237,6 +233,138 @@ def _choose_id(note: Note, registry: dict, *, restore: bool, force: bool, yes: b
 
 # --- commands ---------------------------------------------------------------
 
+@dataclass
+class PubOpts:
+    theme: str | None = None
+    mode: str | None = None
+    yes: bool = False
+    force: bool = False
+    restore: bool = False
+    open_: bool = False
+    expires: str | None = None  # raw --expires value ("7d", "2026-12-31", "never"); None keeps the current one
+    lock: str | None = None     # "key" | "password" | "off"; None keeps the current one
+    unattended: bool = False    # Airmail: never prompt, no clipboard; the runner already handled the warnings
+
+
+@dataclass
+class PubResult:
+    verb: str
+    url: str
+    page_id: str
+    content_hash: str
+
+
+ExpiresOpt = Annotated[Optional[str], typer.Option("--expires", help='Link stops working after this: 7d, 24h, 2w, a date (2026-12-31), or "never".')]
+
+
+def _resolve_expires(raw: str | None, prev: dict) -> str | None:
+    if raw is None:
+        return prev.get("expires") if prev.get("status") == "live" else None
+    return core.parse_expires(raw)
+
+
+def _resolve_lock(n: Note, page_id: str, o: PubOpts, prev: dict) -> plock.Lock | None:
+    mode = o.lock or (prev.get("lock") if prev.get("status") == "live" else None)
+    if not mode or mode == "off":
+        return None
+    if mode == "key":
+        same_page = n.page_id == page_id and n.frontmatter.get("postcard_status") == "live"
+        existing = plock.key_lock_from_url(n.frontmatter.get("postcard_url")) if same_page else None
+        return existing or plock.new_key_lock()
+    password = None if (o.lock == "password" and not o.unattended) else plock.keychain_get(page_id)
+    if password is None:
+        if o.unattended:
+            raise PostcardError(f"The password for {n.title} isn't in Keychain. Run `postcard publish` once by hand.")
+        password = Prompt.ask("Password for this page", password=True)
+        if Prompt.ask("Repeat it", password=True) != password:
+            raise PostcardError("The passwords don't match.")
+        lk = plock.password_lock(password)
+        plock.keychain_set(page_id, password)
+        console.print("[dim]Saved in your Keychain (so Airmail and updates don't need to ask).[/dim]")
+        return lk
+    return plock.password_lock(password)
+
+
+def _publish_note(cfg: Config, path: Path, o: PubOpts, rotate_from: str | None = None) -> PubResult:
+    n = read_note(path, cfg.vault)
+    index = VaultIndex(cfg.vault)
+    console.print(f"[bold]{n.title}[/bold]  [dim]{n.rel}[/dim]")
+
+    report = validate(n, index)
+    pend = risk.pending(cfg.vault, n.rel, report.findings)
+    _show_report(report, pend)
+    if report.errors:
+        raise typer.Exit(1)
+    if pend:
+        if o.unattended:
+            raise PostcardError("There are warnings nobody has accepted yet.")
+        if not o.yes and not Confirm.ask("Publish anyway? (these will be accepted for this note)", default=False):
+            raise typer.Exit(1)
+        risk.accept(cfg.vault, n.rel, report.findings)
+
+    ropts = render_options(cfg, n, o.theme, o.mode)
+    content_hash = n.content_hash(*ropts.fingerprint())
+    remote = Remote.from_config(cfg)
+    registry = _registry(remote)
+    if _sweep_expired(cfg, remote, registry):
+        _refresh_index(cfg, remote, registry)
+    force = o.force or o.expires is not None or o.lock is not None  # changing expiry/lock is a change
+    if rotate_from:
+        page_id, verb = new_id(), "New link for"
+        while page_id in registry["pages"]:
+            page_id = new_id()
+        prev = registry["pages"].get(rotate_from, {})
+    else:
+        page_id, verb = _choose_id(n, registry, restore=o.restore, force=force, yes=o.yes or o.unattended,
+                                   content_hash=content_hash)
+        prev = registry["pages"].get(page_id, {})
+    expires = _resolve_expires(o.expires, prev)
+    lock = _resolve_lock(n, page_id, o, prev)
+
+    site = fresh_site_dir("site")
+    with console.status(f"Rendering in Obsidian ({ropts.theme}, {ropts.mode})…"):
+        result = make_site(cfg, n, page_id, ropts, site, index=index, link_map=fold.folder_link_map(registry),
+                           expires=expires, lock=lock)
+    _show_build(result)
+    with console.status(f"Uploading to {remote.host}…"):
+        remote.publish_page(site, page_id)
+        if rotate_from:
+            remote.unpublish_page(rotate_from, cfg.trash_days)
+    if rotate_from:
+        record_unpublished(registry, rotate_from, None, status="rotated")
+        airmail.set_expiry(cfg.vault, rotate_from, None, n.rel)
+    entry = record_published(cfg, registry, n, page_id, ropts, content_hash, expires=expires, lock=lock)
+    remote.write_registry(registry)
+    url = mark_note_published(n, page_id, entry, lock)
+    airmail.set_expiry(cfg.vault, page_id, expires, n.rel)
+    airmail.note_published(cfg.vault, n.rel, content_hash)
+    _refresh_index(cfg, remote, registry)
+    cleanup_jobs()
+
+    if not o.unattended:
+        copied = _copy(url)
+        extras = []
+        if lock:
+            extras.append("🔒 Sealed: " + ("the key is in the link (#k=…). Share the whole link." if lock.mode == "key"
+                                           else "readers need the password."))
+        if expires:
+            extras.append(f"⏳ Link expires {_when(expires)}.")
+        console.print(Panel.fit(
+            f"[bold green]{verb}[/bold green]  {n.title}\n[link={url}]{url}[/link]"
+            + "".join(f"\n[dim]{x}[/dim]" for x in extras)
+            + ("\n[dim]Copied to clipboard.[/dim]" if copied else "")
+            + ("\n[dim]Old link is dead.[/dim]" if rotate_from else ""),
+            border_style="green",
+        ))
+        if o.open_:
+            webbrowser.open(url)
+    return PubResult(verb, url, page_id, content_hash)
+
+
+def _when(iso: str) -> str:
+    return datetime.fromisoformat(iso).strftime("%-d %b %Y, %H:%M")
+
+
 @app.command()
 def publish(
     note: NoteArg,
@@ -246,49 +374,49 @@ def publish(
     force: Annotated[bool, typer.Option("--force", help="Publish even if nothing changed.")] = False,
     restore: Annotated[bool, typer.Option("--restore", help="Re-use the old link of an unpublished note.")] = False,
     open_: Annotated[bool, typer.Option("--open", "-o", help="Open the page in the browser afterwards.")] = False,
+    airmail_: Annotated[bool, typer.Option("--airmail", "-a", help="Keep it updated automatically (Airmail ✈️).")] = False,
+    expires: ExpiresOpt = None,
+    lock: Annotated[bool, typer.Option("--lock", help="Seal the page: encrypted, the key travels in the link.")] = False,
+    password: Annotated[bool, typer.Option("--password", help="Seal the page with a password.")] = False,
+    unlock: Annotated[bool, typer.Option("--unlock", help="Remove the seal from a locked page.")] = False,
 ):
     """Publish a note or a whole folder, or update it if it's already live."""
+    if sum([lock, password, unlock]) > 1:
+        raise PostcardError("Pick one of --lock, --password and --unlock.")
     cfg, path = _resolve_target(note)
+    o = PubOpts(theme=theme, mode=mode, yes=yes, force=force, restore=restore, open_=open_, expires=expires,
+                lock="key" if lock else "password" if password else "off" if unlock else None)
     if path.is_dir():
-        _publish_folder(cfg, path, theme=theme, mode=mode, yes=yes, force=force, restore=restore, open_=open_)
-        return
-    n = read_note(path, cfg.vault)
-    index = VaultIndex(cfg.vault)
-    console.print(f"[bold]{n.title}[/bold]  [dim]{n.rel}[/dim]")
+        if o.lock in ("key", "password"):
+            raise PostcardError("Sealing works on single notes for now, not folders.")
+        res = _publish_folder(cfg, path, o)
+        kind = "folder"
+    else:
+        res = _publish_note(cfg, path, o)
+        kind = "note"
+    if airmail_:
+        _airmail_on(cfg, path, kind, res.content_hash)
 
-    report = validate(n, index)
-    _show_report(report)
-    if report.errors:
-        raise typer.Exit(1)
-    if report.warnings and not yes and not Confirm.ask("Publish anyway?", default=False):
-        raise typer.Exit(1)
 
-    ropts = render_options(cfg, n, theme, mode)
-    content_hash = n.content_hash(*ropts.fingerprint())
-    remote = Remote.from_config(cfg)
-    registry = _registry(remote)
-    page_id, verb = _choose_id(n, registry, restore=restore, force=force, yes=yes, content_hash=content_hash)
+def _show_report(report: Report, pending: list[str] | None = None) -> None:
+    for m in report.info:
+        console.print(f"[blue]ℹ[/blue] {m}")
+    for m in report.warnings:
+        if pending is not None and m not in pending:
+            console.print(f"[dim]⚠ {m}  (accepted)[/dim]")
+        else:
+            console.print(f"[yellow]⚠[/yellow] {m}")
+    for m in report.errors:
+        console.print(f"[red]✗[/red] {m}")
 
-    site = fresh_site_dir("site")
-    with console.status(f"Rendering in Obsidian ({ropts.theme}, {ropts.mode})…"):
-        result = make_site(cfg, n, page_id, ropts, site, index=index, link_map=fold.folder_link_map(registry))
-    _show_build(result)
-    with console.status(f"Uploading to {remote.host}…"):
-        remote.publish_page(site, page_id)
-    entry = record_published(cfg, registry, n, page_id, ropts, content_hash)
-    remote.write_registry(registry)
-    mark_note_published(n, page_id, entry)
-    _refresh_index(cfg, remote, registry)
-    cleanup_jobs()
 
-    copied = _copy(entry["url"])
-    console.print(Panel.fit(
-        f"[bold green]{verb}[/bold green]  {n.title}\n[link={entry['url']}]{entry['url']}[/link]"
-        + ("\n[dim]Copied to clipboard.[/dim]" if copied else ""),
-        border_style="green",
-    ))
-    if open_:
-        webbrowser.open(entry["url"])
+def _folder_pending(cfg: Config, fplan: fold.FolderPlan) -> dict[str, list[str]]:
+    """note vault path -> warnings not yet accepted."""
+    out = {}
+    for rel, findings in fplan.findings.items():
+        if p := risk.pending(cfg.vault, rel, findings):
+            out[rel] = p
+    return out
 
 
 def _plan_folder(cfg: Config, folder: Path, index: VaultIndex) -> fold.FolderPlan:
@@ -296,21 +424,28 @@ def _plan_folder(cfg: Config, folder: Path, index: VaultIndex) -> fold.FolderPla
     with console.status("Checking notes…"):
         fplan = fold.plan(cfg, folder, index)
     console.print(f"{len(fplan.pages)} notes · home page: [bold]{fplan.home.rel}[/bold]")
+    folder_rel = folder.relative_to(cfg.vault).as_posix()
+    pend = _folder_pending(cfg, fplan)
     for rel, errs in fplan.skipped:
         console.print(f"[red]✗[/red] Skipping {rel}: {errs[0]}")
     for rel, w in fplan.warnings:
-        console.print(f"[yellow]⚠[/yellow] {rel}: {w}")
+        if w in pend.get(f"{folder_rel}/{rel}", []):
+            console.print(f"[yellow]⚠[/yellow] {rel}: {w}")
+        else:
+            console.print(f"[dim]⚠ {rel}: {w}  (accepted)[/dim]")
     for i in fplan.info:
         console.print(f"[blue]ℹ[/blue] {i}")
     return fplan
 
 
-def _render_folder(cfg: Config, fplan: fold.FolderPlan, page_id: str, ropts, site: Path, index: VaultIndex):
+def _render_folder(cfg: Config, fplan: fold.FolderPlan, page_id: str, ropts, site: Path, index: VaultIndex,
+                   expires: str | None = None):
     with console.status("Rendering in Obsidian…") as st:
         def progress(done: int, total: int, rel: str) -> None:
             st.update(f"Rendering in Obsidian ({ropts.theme}, {ropts.mode}) {done}/{total}  [dim]{rel}[/dim]")
         rendered, css_render = fold.render_all(cfg, fplan, page_id, ropts, lambda req: core.render_with_obsidian(req), progress)
-    results = fold.build_folder(cfg, fplan, page_id, rendered, css_render, site, ropts.mode, index)
+    results = fold.build_folder(cfg, fplan, page_id, rendered, css_render, site, ropts.mode, index,
+                               expires=datetime.fromisoformat(expires) if expires else None)
     warnings = list(dict.fromkeys(w for r in results for w in r.warnings))
     for w in warnings:
         console.print(f"[yellow]⚠[/yellow] {w}")
@@ -319,47 +454,64 @@ def _render_folder(cfg: Config, fplan: fold.FolderPlan, page_id: str, ropts, sit
         console.print(f"[blue]ℹ[/blue] Removed GPS location from {gps} photo(s).")
 
 
-def _publish_folder(cfg: Config, folder: Path, *, theme, mode, yes: bool, force: bool, restore: bool, open_: bool,
-                    rotate_from: str | None = None) -> None:
+def _publish_folder(cfg: Config, folder: Path, o: PubOpts, rotate_from: str | None = None) -> PubResult:
     index = VaultIndex(cfg.vault)
     folder_rel = folder.relative_to(cfg.vault).as_posix()
     fplan = _plan_folder(cfg, folder, index)
-    if (fplan.warnings or fplan.skipped) and not yes and not Confirm.ask("Publish anyway?", default=False):
+    pend = _folder_pending(cfg, fplan)
+    if pend and o.unattended:
+        raise PostcardError("There are warnings nobody has accepted yet.")
+    if (pend or fplan.skipped) and not o.yes and not o.unattended and not Confirm.ask("Publish anyway?", default=False):
         raise typer.Exit(1)
+    for rel, findings in fplan.findings.items():
+        risk.accept(cfg.vault, rel, findings)
 
-    ropts = render_options(cfg, fplan.home.note, theme, mode)
+    ropts = render_options(cfg, fplan.home.note, o.theme, o.mode)
     content_hash = fplan.content_hash(ropts)
     remote = Remote.from_config(cfg)
     registry = _registry(remote)
+    if _sweep_expired(cfg, remote, registry):
+        _refresh_index(cfg, remote, registry)
     if rotate_from:
         page_id, verb = new_id(), "New link for"
+        prev = registry["pages"].get(rotate_from, {})
     else:
-        page_id, verb = _choose_folder_id(cfg, folder_rel, registry, restore=restore, force=force, yes=yes,
+        page_id, verb = _choose_folder_id(cfg, folder_rel, registry, restore=o.restore,
+                                          force=o.force or o.expires is not None, yes=o.yes or o.unattended,
                                           content_hash=content_hash)
+        prev = registry["pages"].get(page_id, {})
+    expires = _resolve_expires(o.expires, prev)
 
     site = fresh_site_dir("site")
-    _render_folder(cfg, fplan, page_id, ropts, site, index)
+    _render_folder(cfg, fplan, page_id, ropts, site, index, expires)
     with console.status(f"Uploading {len(fplan.pages)} pages to {remote.host}…"):
         remote.publish_page(site, page_id)
         if rotate_from:
             remote.unpublish_page(rotate_from, cfg.trash_days)
     if rotate_from:
         record_unpublished(registry, rotate_from, None, status="rotated")
-    entry = fold.record(cfg, registry, fplan, page_id, ropts, content_hash)
+        airmail.set_expiry(cfg.vault, rotate_from, None, folder_rel)
+    entry = fold.record(cfg, registry, fplan, page_id, ropts, content_hash, expires=expires)
     remote.write_registry(registry)
-    fold.write_local_state(cfg, folder_rel, page_id, entry["url"], "live")
+    fold.write_local_state(cfg, folder_rel, page_id, entry["url"], "live",
+                           pages={p.note.rel: cfg.page_url(page_id, p.slug) for p in fplan.pages}, expires=expires)
+    airmail.set_expiry(cfg.vault, page_id, expires, folder_rel)
+    airmail.note_published(cfg.vault, folder_rel, content_hash)
     _refresh_index(cfg, remote, registry)
     cleanup_jobs()
 
-    copied = _copy(entry["url"])
-    console.print(Panel.fit(
-        f"[bold green]{verb}[/bold green]  📁 {fplan.title}  ({len(fplan.pages)} notes)\n[link={entry['url']}]{entry['url']}[/link]"
-        + ("\n[dim]Copied to clipboard.[/dim]" if copied else "")
-        + ("\n[dim]Old link is dead.[/dim]" if rotate_from else ""),
-        border_style="green",
-    ))
-    if open_:
-        webbrowser.open(entry["url"])
+    if not o.unattended:
+        copied = _copy(entry["url"])
+        console.print(Panel.fit(
+            f"[bold green]{verb}[/bold green]  📁 {fplan.title}  ({len(fplan.pages)} notes)\n[link={entry['url']}]{entry['url']}[/link]"
+            + (f"\n[dim]⏳ Link expires {_when(expires)}.[/dim]" if expires else "")
+            + ("\n[dim]Copied to clipboard.[/dim]" if copied else "")
+            + ("\n[dim]Old link is dead.[/dim]" if rotate_from else ""),
+            border_style="green",
+        ))
+        if o.open_:
+            webbrowser.open(entry["url"])
+    return PubResult(verb, entry["url"], page_id, content_hash)
 
 
 def _choose_folder_id(cfg: Config, folder_rel: str, registry: dict, *, restore: bool, force: bool, yes: bool,
@@ -432,16 +584,49 @@ def preview(
     serve(site, f"/{PREVIEW_ID}/{n.slug}", port=port, open_browser=not no_open)
 
 
+def _take_down(cfg: Config, remote: Remote, registry: dict, page_id: str, status: str = "unpublished",
+               note_path: Path | None = None) -> dict:
+    """Move a live page to the server trash and record it everywhere. Also takes it off Airmail, otherwise the
+    next run would quietly publish it again under a new link."""
+    entry = registry["pages"][page_id]
+    folder_rel = entry["source"] if entry.get("kind") == "folder" else None
+    if folder_rel is None and note_path is None and (cfg.vault / entry["source"]).exists():
+        note_path = cfg.vault / entry["source"]
+    remote.unpublish_page(page_id, cfg.trash_days)
+    record_unpublished(registry, page_id, note_path, status=status)
+    remote.write_registry(registry)
+    if folder_rel:
+        fold.write_local_state(cfg, folder_rel, page_id, entry["url"], status)
+    airmail.set_expiry(cfg.vault, page_id, None, entry["source"])
+    source = folder_rel or (note_path.relative_to(cfg.vault).as_posix() if note_path else entry["source"])
+    if airmail.disable(cfg.vault, source):
+        console.print(f"[dim]✈️  {entry.get('title')} is off Airmail.[/dim]")
+    return entry
+
+
+def _sweep_expired(cfg: Config, remote: Remote, registry: dict, notify_: bool = False) -> int:
+    """Take down every live page whose --expires time has passed. Returns how many."""
+    n = 0
+    for pid, entry in list(registry["pages"].items()):
+        if core.is_expired(entry):
+            _take_down(cfg, remote, registry, pid, status="expired")
+            console.print(f"[blue]ℹ[/blue] ⏳ {entry.get('title')}: link expired and was taken down.")
+            if notify_:
+                airmail.notify("Postcard ⏳", f"{entry.get('title')}: the link expired and is now offline.")
+            n += 1
+    return n
+
+
 @app.command()
 def unpublish(
     target: Annotated[str, typer.Argument(help="Note path/name, or a page id from `postcard list`.")],
     yes: YesOpt = False,
 ):
     """Take a page down. Its link stops working for everyone."""
-    folder_rel = None
+    note_path = None
     if is_id(target) and not Path(target).exists():
         cfg = load_config(find_vault(Path.cwd()))
-        page_id, note_path = target, None
+        page_id = target
         remote = Remote.from_config(cfg)
         registry = _registry(remote)
     else:
@@ -449,8 +634,7 @@ def unpublish(
         remote = Remote.from_config(cfg)
         registry = _registry(remote)
         if path.is_dir():
-            folder_rel, note_path = path.relative_to(cfg.vault).as_posix(), None
-            live = fold.find_live(registry, folder_rel)
+            live = fold.find_live(registry, path.relative_to(cfg.vault).as_posix())
             if not live:
                 raise PostcardError(f"📁 {path.name} isn't published.")
             page_id = live[0]
@@ -464,19 +648,13 @@ def unpublish(
     if not entry or entry.get("status") != "live":
         raise PostcardError(f"Page {page_id} isn't live.")
     if entry.get("kind") == "folder":
-        folder_rel, note_path = entry["source"], None
-    elif note_path is None and (cfg.vault / entry["source"]).exists():
-        note_path = cfg.vault / entry["source"]
+        note_path = None
 
     console.print(f"[bold]{entry['title']}[/bold]\n{entry['url']}")
     if not yes and not Confirm.ask("Unpublish? The link stops working for everyone", default=False):
         raise typer.Exit(1)
     with console.status("Unpublishing…"):
-        remote.unpublish_page(page_id, cfg.trash_days)
-        record_unpublished(registry, page_id, note_path)
-        remote.write_registry(registry)
-        if folder_rel:
-            fold.write_local_state(cfg, folder_rel, page_id, entry["url"], "unpublished")
+        _take_down(cfg, remote, registry, page_id, note_path=note_path)
     _refresh_index(cfg, remote, registry)
     console.print(f"[green]✓[/green] Unpublished. Publishing again gives a new link (or use --restore within {cfg.trash_days} days).")
 
@@ -485,47 +663,36 @@ def unpublish(
 def rotate(note: NoteArg, yes: YesOpt = False):
     """Give a live page or folder a new link. The old link dies immediately."""
     cfg, path = _resolve_target(note)
+    registry = _registry(Remote.from_config(cfg))
     if path.is_dir():
-        folder_rel = path.relative_to(cfg.vault).as_posix()
-        live = fold.find_live(_registry(Remote.from_config(cfg)), folder_rel)
+        live = fold.find_live(registry, path.relative_to(cfg.vault).as_posix())
         if not live:
             raise PostcardError(f"📁 {path.name} isn't live, so there's no link to rotate.")
-        if not yes and not Confirm.ask(f"Kill {live[1]['url']} and make a new link?", default=False):
-            raise typer.Exit(1)
-        _publish_folder(cfg, path, theme=None, mode=None, yes=True, force=True, restore=False, open_=False, rotate_from=live[0])
-        return
-    n = read_note(path, cfg.vault)
-    remote = Remote.from_config(cfg)
-    registry = _registry(remote)
-    old = n.page_id
-    if not old or registry["pages"].get(old, {}).get("status") != "live":
-        raise PostcardError("This note isn't live, so there's no link to rotate.")
-    if not yes and not Confirm.ask(f"Kill {registry['pages'][old]['url']} and make a new link?", default=False):
+        old, url = live[0], live[1]["url"]
+    else:
+        old = read_note(path, cfg.vault).page_id
+        if not old or registry["pages"].get(old, {}).get("status") != "live":
+            raise PostcardError("This note isn't live, so there's no link to rotate.")
+        url = registry["pages"][old]["url"]
+    if not yes and not Confirm.ask(f"Kill {url} and make a new link?", default=False):
         raise typer.Exit(1)
-
-    ropts = render_options(cfg, n)
-    page_id = new_id()
-    site = fresh_site_dir("site")
-    with console.status("Rendering in Obsidian…"):
-        result = make_site(cfg, n, page_id, ropts, site)
-    _show_build(result)
-    with console.status("Uploading…"):
-        remote.publish_page(site, page_id)
-        remote.unpublish_page(old, cfg.trash_days)
-    record_unpublished(registry, old, None, status="rotated")
-    entry = record_published(cfg, registry, n, page_id, ropts, n.content_hash(*ropts.fingerprint()))
-    remote.write_registry(registry)
-    mark_note_published(n, page_id, entry)
-    _refresh_index(cfg, remote, registry)
-    _copy(entry["url"])
-    console.print(f"[green]✓[/green] New link (copied): {entry['url']}\n[dim]Old link is dead.[/dim]")
+    o = PubOpts(yes=True, force=True)
+    if path.is_dir():
+        _publish_folder(cfg, path, o, rotate_from=old)
+    else:
+        _publish_note(cfg, path, o, rotate_from=old)
 
 
 @app.command("list")
 def list_(all_: Annotated[bool, typer.Option("--all", "-a", help="Include unpublished pages.")] = False):
     """Everything you've published (read from the server, so it works from any machine)."""
     cfg = load_config(find_vault(Path.cwd()))
-    pages = _registry(Remote.from_config(cfg))["pages"]
+    remote = Remote.from_config(cfg)
+    registry = _registry(remote)
+    if _sweep_expired(cfg, remote, registry):
+        _refresh_index(cfg, remote, registry)
+    pages = registry["pages"]
+    on_air = airmail.items(cfg.vault)
     live = {k: v for k, v in pages.items() if v.get("status") == "live"}
     shown = pages if all_ else live
     other = len(pages) - len(live)
@@ -539,6 +706,9 @@ def list_(all_: Annotated[bool, typer.Option("--all", "-a", help="Include unpubl
         t.add_column("STATUS")
     for pid, e in sorted(shown.items(), key=lambda kv: kv[1].get("updated", ""), reverse=True):
         title = f"📁 {e.get('title', '')} ({len(e.get('pages', {}))})" if e.get("kind") == "folder" else e.get("title", "")
+        if e.get("status") == "live":
+            title += (" 🔒" if e.get("lock") else "") + (" ✈️" if e.get("source") in on_air else "") \
+                + (f" ⏳ {_when(e['expires'])}" if e.get("expires") else "")
         row = [pid, title, _ago(e.get("updated")), e.get("theme", ""), e.get("url", "")]
         if all_:
             row.append(e.get("status", ""))
@@ -562,6 +732,7 @@ def status(note: NoteArg):
         console.print(f"📁 [bold]{entry['title']}[/bold] — live, {len(entry.get('pages', {}))} notes")
         console.print(f"URL:       {entry['url']}")
         console.print(f"Published: {_ago(entry.get('published'))}   Updated: {_ago(entry.get('updated'))}   Theme: {entry.get('theme')}")
+        _status_extras(cfg, entry, path)
         console.print("[yellow]Changed since last publish.[/yellow]" if changed else "[green]Up to date.[/green]")
         return
     n = read_note(path, cfg.vault)
@@ -576,8 +747,18 @@ def status(note: NoteArg):
     console.print(f"[bold]{entry['title']}[/bold] — {entry['status']}")
     console.print(f"URL:       {entry['url']}")
     console.print(f"Published: {_ago(entry.get('published'))}   Updated: {_ago(entry.get('updated'))}   Theme: {entry.get('theme')}")
+    _status_extras(cfg, entry, path)
     if entry["status"] == "live":
         console.print("[yellow]Changed since last publish.[/yellow]" if changed else "[green]Up to date.[/green]")
+
+
+def _status_extras(cfg: Config, entry: dict, path: Path) -> None:
+    if entry.get("lock"):
+        console.print("🔒 Sealed " + ("(key in the link)" if entry["lock"] == "key" else "(password, kept in Keychain)"))
+    if entry.get("expires") and entry.get("status") == "live":
+        console.print(f"⏳ Link expires {_when(entry['expires'])}")
+    if it := airmail.get(cfg.vault, path.relative_to(cfg.vault).as_posix()):
+        console.print(f"✈️  On Airmail: {it.get('status')}" + (f" — {it['message']}" if it.get("message") else ""))
 
 
 @app.command("open")
@@ -644,6 +825,10 @@ def doctor():
     check("Plugin installed", inst == bundled, f"installed {inst or 'no'}, bundled {bundled}" + ("" if inst == bundled else " → postcard plugin install"))
     check("Plugin enabled", plugin_enabled(vault), "" if plugin_enabled(vault) else "Obsidian → Settings → Community plugins")
     check("Obsidian running", obsidian_running(), "" if obsidian_running() else "it will be launched when you publish")
+    on_air = airmail.items(vault)
+    if on_air:
+        check("Airmail job", airmail.agent_installed(),
+              f"{len(on_air)} on Airmail, log: {airmail.log_path()}" if airmail.agent_installed() else "not running → postcard airmail start")
     try:
         css = resolve_theme(vault, cfg.theme)
         snippets = snippet_paths(vault, cfg.snippets)
@@ -723,6 +908,207 @@ def index_cmd(
         webbrowser.open(url)
 
 
+# --- airmail ----------------------------------------------------------------
+
+airmail_app = typer.Typer(help="✈️  Airmail: notes and folders that publish themselves after you stop editing.",
+                          no_args_is_help=True)
+app.add_typer(airmail_app, name="airmail")
+
+
+def _airmail_on(cfg: Config, path: Path, kind: str, last_hash: str | None = None) -> None:
+    rel = path.relative_to(cfg.vault).as_posix()
+    if airmail.enable(cfg.vault, rel, kind, last_hash):
+        console.print(f"✈️  [bold]{path.name}[/bold] is on Airmail: it goes out {airmail.quiet_minutes(cfg):g} minutes "
+                      "after you stop editing.")
+    else:
+        console.print(f"✈️  {path.name} was already on Airmail.")
+    if not airmail.agent_installed():
+        try:
+            airmail.install_agent(cfg.vault, airmail.interval_minutes(cfg))
+            console.print(f"[dim]Started the Airmail background job (every {airmail.interval_minutes(cfg)} min). "
+                          "Stop it with `postcard airmail stop`.[/dim]")
+        except PostcardError as e:
+            console.print(f"[yellow]⚠[/yellow] {e}")
+
+
+@airmail_app.command("on")
+def airmail_on(target: NoteArg):
+    """Put a note or folder on Airmail (it's published on the next run if it isn't live yet)."""
+    cfg, path = _resolve_target(target)
+    _airmail_on(cfg, path, "folder" if path.is_dir() else "note")
+
+
+@airmail_app.command("off")
+def airmail_off(target: NoteArg):
+    """Take a note or folder off Airmail. Its page stays live; it just stops updating by itself."""
+    cfg, path = _resolve_target(target)
+    if airmail.disable(cfg.vault, path.relative_to(cfg.vault).as_posix()):
+        console.print(f"[green]✓[/green] {path.name} is off Airmail. The page stays live.")
+    else:
+        console.print(f"{path.name} wasn't on Airmail.")
+
+
+STATUS_ICON = {"sent": "[green]✓ sent[/green]", "new": "[blue]• new[/blue]", "waiting": "[dim]… waiting[/dim]",
+               "held": "[yellow]⚠ held[/yellow]", "error": "[red]✗ error[/red]", "missing": "[red]✗ missing[/red]"}
+
+
+@airmail_app.command("list")
+def airmail_list():
+    """What's on Airmail and how each one is doing."""
+    cfg = load_config(find_vault(Path.cwd()))
+    its = airmail.items(cfg.vault)
+    agent = airmail.agent_installed()
+    console.print(f"✈️  [bold]{len(its)} on Airmail[/bold] · background job "
+                  + ("[green]running[/green]" if agent else "[yellow]stopped[/yellow] (postcard airmail start)")
+                  + f" · goes out {airmail.quiet_minutes(cfg):g} min after the last edit")
+    if not its:
+        return
+    t = Table(box=None, pad_edge=False)
+    for col in ("", "WHAT", "STATUS", "LAST SENT", "NOTE"):
+        t.add_column(col, overflow="fold", style="dim" if col == "NOTE" else None)
+    for rel, it in sorted(its.items()):
+        t.add_row("📁" if it.get("kind") == "folder" else "📝", rel, STATUS_ICON.get(it.get("status", ""), it.get("status", "")),
+                  _ago(it.get("last_sent")), it.get("message", ""))
+    console.print(t)
+
+
+@airmail_app.command("start")
+def airmail_start():
+    """Start (or restart) the background job."""
+    cfg = load_config(find_vault(Path.cwd()))
+    path = airmail.install_agent(cfg.vault, airmail.interval_minutes(cfg))
+    console.print(f"[green]✓[/green] Airmail runs every {airmail.interval_minutes(cfg)} min.  [dim]{path}\n"
+                  f"  Log: {airmail.log_path()}[/dim]")
+
+
+@airmail_app.command("stop")
+def airmail_stop():
+    """Stop the background job. Nothing is taken off Airmail; it just won't run."""
+    console.print("[green]✓[/green] Stopped." if airmail.uninstall_agent() else "It wasn't running.")
+
+
+@airmail_app.command("run")
+def airmail_run(background: Annotated[bool, typer.Option("--background", hidden=True)] = False):
+    """Send everything that's due now (the background job runs this)."""
+    vault = find_vault(Path.cwd())
+    cfg = load_config(vault)
+    with airmail.run_lock() as got:
+        if not got:
+            console.print("Another Airmail run is in progress.")
+            return
+        if background:
+            console.print(f"--- {datetime.now().isoformat(timespec='seconds')}")
+        _airmail_expire(cfg)
+        obsidian = obsidian_running()
+        for rel, item in sorted(airmail.items(vault).items()):
+            try:
+                _airmail_one(cfg, rel, item, obsidian)
+            except Exception as e:  # one broken item must not stop the others
+                msg = str(e).strip().splitlines()[0][:200] if str(e).strip() else type(e).__name__
+                if item.get("message") != msg:
+                    airmail.notify("Postcard ✈️ couldn't send", f"{Path(rel).name}: {msg}")
+                airmail.update(vault, rel, status="error", message=msg)
+                console.print(f"[red]✗[/red] {rel}: {msg}")
+
+
+def _airmail_expire(cfg: Config) -> None:
+    if not airmail.due_expiries(cfg.vault):
+        return  # the common case: no SSH at all
+    remote = Remote.from_config(cfg)
+    registry = remote.read_registry()
+    if _sweep_expired(cfg, remote, registry, notify_=True):
+        _refresh_index(cfg, remote, registry)
+    for pid in airmail.due_expiries(cfg.vault):  # already gone on the server (e.g. unpublished by hand)
+        airmail.set_expiry(cfg.vault, pid, None, "")
+
+
+def _held_key(parts: list[str]) -> str:
+    return hashlib.sha256("\n".join(sorted(parts)).encode()).hexdigest()[:16]
+
+
+def _airmail_one(cfg: Config, rel: str, item: dict, obsidian: bool) -> None:
+    vault = cfg.vault
+    path = vault / rel
+    name = path.name
+    if not path.exists() and not icloud_placeholder(path).exists():
+        if item.get("status") != "missing":
+            airmail.notify("Postcard ✈️", f"{name} was moved or deleted, so it can't be sent. "
+                           f"Run `postcard airmail off \"{rel}\"` or put it back.")
+        airmail.update(vault, rel, status="missing", message="moved or deleted")
+        return
+
+    # 1. What would go out, and did it change since the last send?
+    if path.is_dir():
+        fplan = fold.plan(cfg, path)
+        ropts = render_options(cfg, fplan.home.note)
+        h = fplan.content_hash(ropts)
+        files = [p.note.path for p in fplan.pages]
+        errors = [f"{r}: {errs[0]}" for r, errs in fplan.skipped]
+        pend = _folder_pending(cfg, fplan)
+        findings = fplan.findings
+    else:
+        n = read_note(path, vault)
+        report = validate(n)
+        ropts = render_options(cfg, n)
+        h = n.content_hash(*ropts.fingerprint())
+        files = [path]
+        errors = report.errors
+        p = risk.pending(vault, n.rel, report.findings)
+        pend = {n.rel: p} if p else {}
+        findings = {n.rel: report.findings}
+    if h == item.get("last_hash"):
+        if item.get("status") not in ("sent", "held"):
+            airmail.update(vault, rel, status="sent", message="")
+        return
+
+    # 2. Wait until you've stopped editing.
+    quiet = airmail.quiet_minutes(cfg) * 60
+    idle = datetime.now().timestamp() - max(f.stat().st_mtime for f in files if f.exists())
+    if idle < quiet:
+        airmail.update(vault, rel, status="waiting", message=f"edited {int(idle // 60)} min ago")
+        return
+    if not obsidian:
+        airmail.update(vault, rel, status="waiting", message="waiting for Obsidian to be open")
+        return
+
+    # 3. Safety: errors block a note (in a folder, that note is skipped); new warnings ask first.
+    if errors and not path.is_dir():
+        key = _held_key(errors)
+        if item.get("held_key") != key:
+            airmail.notify("Postcard ✈️ didn't send", f"{name}: {errors[0]}", "Fix the note; it goes out after.")
+        airmail.update(vault, rel, status="held", message=errors[0], held_key=key)
+        return
+    if pend:
+        lines = [f"{Path(r).name}: {w}" for r, ws in pend.items() for w in ws]
+        key = _held_key(lines)
+        if item.get("held_key") == key:
+            return  # you already said "Hold" to exactly these; wait for the note to change
+        shown = "\n".join("• " + x for x in lines[:6]) + (f"\n…and {len(lines) - 6} more" if len(lines) > 6 else "")
+        if airmail.ask("Postcard ✈️ Airmail", f"{name} is ready to go out, but it contains:\n\n{shown}\n\n"
+                       "Publish anyway? These exact items will be accepted for these notes; anything new asks again."):
+            for r in pend:
+                risk.accept(vault, r, findings[r])
+        else:
+            airmail.notify("Postcard ✈️ held", f"{name} wasn't sent ({len(lines)} warning{'s' if len(lines) > 1 else ''}).",
+                           f'Review: postcard publish "{rel}"')
+            airmail.update(vault, rel, status="held", message=lines[0], held_key=key)
+            return
+
+    # 4. Send it.
+    o = PubOpts(yes=True, unattended=True)
+    try:
+        res = _publish_folder(cfg, path, o) if path.is_dir() else _publish_note(cfg, path, o)
+    except typer.Exit as e:
+        if e.exit_code == 0:  # the server already has exactly this (published by hand meanwhile)
+            airmail.update(vault, rel, last_hash=h, status="sent", message="", held_key=None)
+            return
+        raise PostcardError("publish stopped") from None
+    airmail.update(vault, rel, last_hash=res.content_hash, status="sent", message="", held_key=None, last_sent=now_iso())
+    skipped = f" ({len(errors)} note{'s' if len(errors) > 1 else ''} skipped)" if errors and path.is_dir() else ""
+    airmail.notify("Postcard ✈️ sent", f"{name} is updated{skipped}.", res.url.split("#")[0])
+    console.print(f"[green]✓[/green] {rel} → {res.url.split('#')[0]}")
+
+
 # --- themes -----------------------------------------------------------------
 
 @themes_app.command("list")
@@ -793,9 +1179,11 @@ def server_setup():
 
 @server_app.command("home")
 def server_home():
-    """Upload the mailbox page shown at "/" and for dead links."""
+    """Upload the mailbox page (shown at "/" and for dead links) and the offline-reading service worker."""
     cfg = load_config(find_vault(Path.cwd()))
     remote = Remote.from_config(cfg)
     with console.status(f"Uploading to {cfg.ssh_host}…"):
-        remote.upload_home(Path(__file__).parent / "server_templates" / "home.html")
-    console.print(f"[green]✓[/green] {cfg.base_url}/ now shows the mailbox page (needs the nginx lines from `postcard server nginx`).")
+        remote.upload_home(Path(__file__).parent / "server_templates" / "home.html",
+                           Path(__file__).parent / "static" / "sw.js")
+    console.print(f"[green]✓[/green] {cfg.base_url}/ shows the mailbox page, and /sw.js enables offline reading\n"
+                  "  (both need the matching lines from `postcard server nginx`).")

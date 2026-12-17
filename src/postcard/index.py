@@ -63,6 +63,23 @@ def set_index_path(cfg: Config, path: str) -> None:
     cfg.index_path = path
 
 
+def build_assets(site: Path, path: str) -> tuple[str, str]:
+    """Home-screen icon + manifest for the index, written into <site>/_s/. Returns (manifest_href, icon_href).
+    They live in /_s/ because nginx serves that for any index path."""
+    from .build import THEME_COLOR, _hashed_name, app_icons
+
+    small, big = app_icons(site)
+    data = json.dumps({
+        "name": "Postcards", "short_name": "Postcards", "start_url": f"/{path}", "scope": "/", "display": "standalone",
+        "background_color": THEME_COLOR, "theme_color": THEME_COLOR,
+        "icons": [{"src": f"/_s/{small}", "sizes": "192x192", "type": "image/png"},
+                  {"src": f"/_s/{big}", "sizes": "512x512", "type": "image/png"}],
+    }, sort_keys=True).encode()
+    name = "index-manifest-" + _hashed_name(data, "json")
+    (site / "_s" / name).write_bytes(data)
+    return f"/_s/{name}", f"/_s/{small}"
+
+
 # --- the page -------------------------------------------------------------------
 
 def _date(iso: str | None) -> str:
@@ -72,7 +89,14 @@ def _date(iso: str | None) -> str:
         return ""
 
 
-def render_index(registry: dict, base_url: str) -> str:
+def _marks(en: dict) -> str:
+    out = " 🔒" if en.get("lock") else ""
+    if en.get("expires"):
+        out += f' <span class="dim" title="link expires">⏳ {html.escape(_date(en["expires"]))}</span>'
+    return out
+
+
+def render_index(registry: dict, base_url: str, manifest_href: str | None = None, icon_href: str | None = None) -> str:
     e = html.escape
     base = base_url.rstrip("/")
     live = [(pid, en) for pid, en in registry.get("pages", {}).items() if en.get("status") == "live"]
@@ -82,22 +106,28 @@ def render_index(registry: dict, base_url: str) -> str:
 
     def folder_html(pid: str, en: dict) -> str:
         pages = sorted(en.get("pages", {}).items(), key=lambda kv: kv[0].lower())
+        upd = en.get("page_updated", {})
+        # Folder entries keep paths relative to the vault; show them relative to the folder.
+        prefix = en.get("source", "") + "/"
         subs = "".join(
-            f'<li class="item sub" data-text="{e(rel.lower())}"><a href="{e(f"{base}/{pid}/{slug}")}">{e(Path(rel).stem)}</a>'
-            f'<span class="dim">{e(str(Path(rel).parent)) if "/" in rel else ""}</span></li>'
+            f'<li class="item sub" data-text="{e(rel.lower())}" data-updated="{e(upd.get(rel, en.get("updated", "")))}">'
+            f'<a href="{e(f"{base}/{pid}/{slug}")}">{e(Path(rel).stem)}</a>'
+            f'<span class="dim">{e(str(Path(rel.removeprefix(prefix)).parent)) if "/" in rel.removeprefix(prefix) else ""}</span></li>'
             for rel, slug in pages
         )
         return (
-            f'<details class="item folder" data-text="{e((en.get("title", "") + " " + en.get("source", "")).lower())}">'
-            f'<summary><span class="t">📁 <a href="{e(en.get("url", ""))}">{e(en.get("title", ""))}</a></span>'
+            f'<details class="item folder" data-text="{e((en.get("title", "") + " " + en.get("source", "")).lower())}" '
+            f'data-updated="{e(en.get("updated", ""))}">'
+            f'<summary><span class="t">📁 <a href="{e(en.get("url", ""))}">{e(en.get("title", ""))}</a>{_marks(en)}</span>'
             f'<span class="dim">{len(pages)} notes · {e(_date(en.get("updated")))}</span></summary>'
             f'<ul>{subs}</ul></details>'
         )
 
     def note_html(pid: str, en: dict) -> str:
         return (
-            f'<li class="item" data-text="{e((en.get("title", "") + " " + en.get("source", "")).lower())}">'
-            f'<a href="{e(en.get("url", ""))}">{e(en.get("title", ""))}</a>'
+            f'<li class="item" data-text="{e((en.get("title", "") + " " + en.get("source", "")).lower())}" '
+            f'data-updated="{e(en.get("updated", ""))}">'
+            f'<a href="{e(en.get("url", ""))}">{e(en.get("title", ""))}</a>{_marks(en)}'
             f'<span class="dim">{e(str(Path(en.get("source", "")).parent))} · {e(_date(en.get("updated")))}</span></li>'
         )
 
@@ -118,6 +148,11 @@ def render_index(registry: dict, base_url: str) -> str:
 <meta name="referrer" content="no-referrer">
 <title>Postcards</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📮</text></svg>">
+{f'<link rel="manifest" href="{e(manifest_href)}">' if manifest_href else ""}
+{f'<link rel="apple-touch-icon" href="{e(icon_href)}">' if icon_href else ""}
+<meta name="theme-color" content="#161b22">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Postcards">
 <style>
   :root {{ --bg:#161b22; --bg2:#1d2633; --text:#c9d1d9; --dim:#8b949e; --accent:#289aff; --border:#30363d;
           --mono:"Hack","SF Mono",ui-monospace,Menlo,Consolas,monospace; }}
@@ -144,13 +179,19 @@ def render_index(registry: dict, base_url: str) -> str:
   details.folder ul {{ padding-left:22px; }}
   li.sub {{ border-bottom-style:dashed; }}
   .hidden {{ display:none !important; }}
+  .is-new > a::after, details.is-new > summary .t > a::after {{ content:"●"; color:var(--accent); font-size:.7em; margin-left:6px; vertical-align:middle; }}
+  .bar {{ display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }}
+  button.offline {{ font:inherit; font-size:.85em; color:var(--dim); background:none; border:1px solid var(--border);
+          border-radius:8px; padding:4px 10px; cursor:pointer; }}
+  button.offline[hidden] {{ display:none; }}
   @media (max-width:560px) {{ li.item, details.folder > summary {{ flex-direction:column; gap:0; }} li.item .dim, summary .dim {{ text-align:left; }} }}
 </style>
 </head>
 <body>
 <main>
 <h1>📮 Postcards</h1>
-<div class="dim">{len(live)} live · updated {e(datetime.now().strftime("%-d %b %Y %H:%M"))}</div>
+<div class="bar"><div class="dim">{len(live)} live · updated {e(datetime.now().strftime("%-d %b %Y %H:%M"))}<span id="news"></span></div>
+<button class="offline" id="offline" type="button" hidden>⬇ Save all for offline</button></div>
 <input id="q" type="search" placeholder="Filter…" autocomplete="off" autofocus>
 {"".join(sections)}
 </main>
@@ -173,6 +214,36 @@ def render_index(registry: dict, base_url: str) -> str:
     }});
   }});
 }})();
+// What's new since your last visit (remembered in this browser only).
+(function () {{
+  var KEY = "postcard-index-seen", last = null, n = 0;
+  try {{ last = localStorage.getItem(KEY); }} catch (e) {{}}
+  if (last) {{
+    var seen = Date.parse(last);
+    document.querySelectorAll("li.item[data-updated]").forEach(function (el) {{
+      if (Date.parse(el.dataset.updated) > seen) {{ el.classList.add("is-new"); n++;
+        var d = el.closest("details.folder"); if (d) d.classList.add("is-new"); }}
+    }});
+    document.querySelectorAll("details.folder.is-new").forEach(function (d) {{ if (!d.querySelector("li.is-new")) d.classList.remove("is-new"); }});
+    if (n) document.getElementById("news").textContent = " · " + n + " new since your last visit";
+  }}
+  try {{ localStorage.setItem(KEY, new Date().toISOString()); }} catch (e) {{}}
+}})();
+// Offline: cache this index; the button saves every page listed here.
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {{
+  navigator.serviceWorker.register("/sw.js").then(function () {{ return navigator.serviceWorker.ready; }}).then(function (reg) {{
+    var btn = document.getElementById("offline"); btn.hidden = false;
+    reg.active && reg.active.postMessage({{ type: "precache", urls: [location.pathname] }});
+    btn.addEventListener("click", function () {{
+      var urls = Array.prototype.map.call(document.querySelectorAll("main a[href]"), function (a) {{ return new URL(a.href).pathname; }});
+      btn.disabled = true; btn.textContent = "Saving " + urls.length + " pages…";
+      reg.active.postMessage({{ type: "precache", urls: urls, force: true }});
+    }});
+    navigator.serviceWorker.addEventListener("message", function (e) {{
+      if (e.data && e.data.type === "precached" && e.data.force) {{ btn.textContent = "✓ " + e.data.n + " pages saved for offline"; }}
+    }});
+  }}).catch(function () {{}});
+}}
 </script>
 </body>
 </html>

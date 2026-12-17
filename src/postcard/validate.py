@@ -43,6 +43,9 @@ class Report:
     warnings: list[str] = field(default_factory=list)
     info: list[str] = field(default_factory=list)
     embeds: list[Path] = field(default_factory=list)
+    # warning text -> the individual findings behind it ("phone number: +91 98…"), so accepting a risk
+    # covers exactly those values and a new one is flagged again.
+    findings: dict[str, list[str]] = field(default_factory=dict)
 
 
 def validate(note: Note, index: VaultIndex | None = None) -> Report:
@@ -63,14 +66,18 @@ def validate(note: Note, index: VaultIndex | None = None) -> Report:
             r.errors.append(f"Looks like a {name}: {_redact(m.group(0))}. Remove it before publishing.")
     for name, pat in SECRET_HINTS.items():
         for m in re.finditer(pat, note.body):
-            r.warnings.append(f"{name.capitalize()}: {_redact(m.group(0).strip())}")
+            w = f"{name.capitalize()}: {_redact(m.group(0).strip())}"
+            r.warnings.append(w)
+            r.findings.setdefault(w, []).append(f"{name}: {m.group(0).strip()}")
     for name, pat in PII_PATTERNS.items():
         found = sorted({m.group(0).strip() for m in re.finditer(pat, FENCE_RE.sub("", note.body))})
         if name == "phone number":
             found = [f for f in found if _looks_like_phone(f)]
         if found:
             shown = ", ".join(found[:3]) + (f" (+{len(found) - 3} more)" if len(found) > 3 else "")
-            r.warnings.append(f"Contains {name}{'s' if len(found) > 1 else ''}: {shown}")
+            w = f"Contains {name}{'s' if len(found) > 1 else ''}: {shown}"
+            r.warnings.append(w)
+            r.findings[w] = [f"{name}: {f}" for f in found]
 
     index = index or VaultIndex(note.vault)
     for target in _embed_targets(note.body):
