@@ -336,10 +336,17 @@ and `POSTCARD_NO_UPDATE_CHECK=1` turns the check off. `postcard doctor` shows yo
 If an update ever fails halfway, `uv tool install --force git+https://github.com/pwnchaurasia/postcard` reinstalls
 from scratch (your notes, links and settings live in the vault and on the server, so nothing is lost).
 
-**Releasing a new version (maintainers):** bump `version` in `pyproject.toml` and `src/postcard/__init__.py`, add
-the notes to `CHANGELOG.md` and `src/postcard/upgrades.py` (a test checks they agree), rebuild the plugin if it
-changed (`cd plugin && npm run build`, bump its manifest), push to `main`. Users see it within a day. Tag it
-(`git tag v0.3.0 && git push --tags`) so people can pin a version.
+**Releasing a new version (maintainers):** the version lives in one place, `__version__` in
+`src/postcard/__init__.py`. `pyproject.toml`, the update check and the Obsidian plugin's manifest all read it from
+there. To release:
+
+1. Bump `__version__`.
+2. Add notes to `CHANGELOG.md` and `src/postcard/upgrades.py`.
+3. `cd plugin && npm run build`. This writes the version into both plugin manifests.
+4. `uv run pytest`. A test fails if you skipped step 2 or 3.
+5. Push to `main`. Users see the update within a day.
+
+Tag it (`git tag v0.3.1 && git push --tags`) so people can pin a version.
 
 ## New laptop
 

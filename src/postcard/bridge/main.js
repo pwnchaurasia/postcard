@@ -198,7 +198,7 @@ var os2 = __toESM(require("os"));
 var path2 = __toESM(require("path"));
 var AGENT_PLIST2 = path2.join(os2.homedir(), "Library", "LaunchAgents", "dev.postcard.airmail.plist");
 var WHATS_NEW = {
-  "0.3.0": "\u{1F4EE} Postcard Bridge 0.3\n\n\u2022 Status-bar badge: \u{1F517} live \xB7 \u{1F512} sealed \xB7 \u{1F4C1} in a published folder \xB7 \u2708\uFE0F Airmail. Click to copy the link.\n\u2022 Cmd+P \u2192 \u201CAirmail\u201D to auto-publish a note or folder after you stop editing.\n\nEverything Postcard can do: Settings \u2192 Postcard Bridge."
+  "0.3.1": "\u{1F4EE} Postcard Bridge 0.3\n\n\u2022 Status-bar badge: \u{1F517} live \xB7 \u{1F512} sealed \xB7 \u{1F4C1} in a published folder \xB7 \u2708\uFE0F Airmail. Click to copy the link.\n\u2022 Cmd+P \u2192 \u201CAirmail\u201D to auto-publish a note or folder after you stop editing.\n\nEverything Postcard can do: Settings \u2192 Postcard Bridge."
 };
 var FEATURES = [
   ["\u{1F4EE} Publish", "One note, or a whole folder with sidebar, search and prev/next.", 'postcard publish "02 - Study/AI"'],
@@ -267,7 +267,11 @@ async function showWhatsNew(plugin) {
   const data = await plugin.loadData() ?? {};
   const v = plugin.manifest.version;
   if (data.seenVersion === v) return;
-  if (WHATS_NEW[v]) new import_obsidian2.Notice(WHATS_NEW[v], 2e4);
+  const text = WHATS_NEW[v] ?? `\u{1F4EE} Postcard Bridge updated to ${v}.
+
+What's new: run \`postcard update\` (or see CHANGELOG.md). Everything Postcard can do: Settings \u2192 Postcard Bridge.`;
+  if (data.seenVersion) new import_obsidian2.Notice(text, 2e4);
+  else if (WHATS_NEW[v]) new import_obsidian2.Notice(text, 2e4);
   await plugin.saveData({ ...data, seenVersion: v });
 }
 

@@ -144,6 +144,16 @@ def installed_plugin_version(vault: Path) -> str | None:
         return None
 
 
+def plugin_current(vault: Path) -> bool:
+    """Are the plugin files in the vault byte-for-byte the bundled ones? (Not just the same version number:
+    a rebuild that forgot to bump the version must still reach the vault.)"""
+    dest = plugin_install_dir(vault)
+    try:
+        return all((dest / n).read_bytes() == (bundled_plugin_dir() / n).read_bytes() for n in ("main.js", "manifest.json"))
+    except OSError:
+        return False
+
+
 def plugin_enabled(vault: Path) -> bool:
     try:
         return PLUGIN_ID in json.loads((vault / ".obsidian" / "community-plugins.json").read_text())

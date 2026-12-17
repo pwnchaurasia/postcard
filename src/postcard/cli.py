@@ -45,6 +45,7 @@ from .render import (
     cleanup_jobs,
     install_plugin,
     installed_plugin_version,
+    plugin_current,
     obsidian_running,
     plugin_enabled,
 )
@@ -863,7 +864,9 @@ def doctor():
 
     bundled = json.loads((bundled_plugin_dir() / "manifest.json").read_text())["version"]
     inst = installed_plugin_version(vault)
-    check("Plugin installed", inst == bundled, f"installed {inst or 'no'}, bundled {bundled}" + ("" if inst == bundled else " → postcard plugin install"))
+    current = plugin_current(vault)
+    check("Plugin installed", current, f"installed {inst or 'no'}, bundled {bundled}"
+          + ("" if current else (" (different build)" if inst == bundled else "") + " → postcard plugin install"))
     check("Plugin enabled", plugin_enabled(vault), "" if plugin_enabled(vault) else "Obsidian → Settings → Community plugins")
     check("Obsidian running", obsidian_running(), "" if obsidian_running() else "it will be launched when you publish")
     on_air = airmail.items(vault)
@@ -968,15 +971,17 @@ def _update_finish(old: str) -> None:
         vault = find_vault(Path.cwd())
     except PostcardError:
         vault = None
+    plugin_updated = False
     if vault is None:
         console.print("[yellow]ℹ[/yellow] Couldn't find your vault. Run [bold]postcard plugin install[/bold] from inside it.")
     else:
         bundled = json.loads((bundled_plugin_dir() / "manifest.json").read_text())["version"]
         have = installed_plugin_version(vault)
-        if have != bundled:
+        if not plugin_current(vault):
             install_plugin(vault)
-            console.print(f"[green]✓[/green] Obsidian plugin {have or '—'} → {bundled}  "
-                          "[yellow]Reload Obsidian:[/yellow] Cmd+P → “Reload app without saving”")
+            plugin_updated = True
+            label = f"{have or '—'} → {bundled}" if have != bundled else f"{bundled} (newer build)"
+            console.print(f"[green]✓[/green] Obsidian plugin {label}  [dim](reload needed, see below)[/dim]")
         else:
             console.print(f"[green]✓[/green] Obsidian plugin {bundled}")
         if airmail.agent_installed():
@@ -992,9 +997,15 @@ def _update_finish(old: str) -> None:
         if steps:
             body += "\n\n[bold yellow]Do this yourself:[/bold yellow]\n" + "\n".join(f"• {s}" for s in steps)
         console.print(Panel(body, title=f"[bold]What's new in {version}[/bold]", title_align="left", border_style="blue"))
-    if not notes and old != __version__:
+    if not notes and old != __version__ and not plugin_updated:
         console.print("[dim]No manual steps for this version.[/dim]")
     console.print("[dim]Tour of everything: postcard guide[/dim]")
+    if plugin_updated:  # last thing on screen: Obsidian only loads plugin files at startup
+        console.print(Panel(
+            "Obsidian only loads plugins at startup, so it is still running the old one.\n\n"
+            "In Obsidian: [bold]Cmd+P[/bold] → type [bold]Reload app without saving[/bold] → Enter\n"
+            "[dim](or quit Obsidian with Cmd+Q and open it again)[/dim]",
+            title="[bold yellow]One more step: reload Obsidian[/bold yellow]", title_align="left", border_style="yellow"))
 
 
 @app.command()

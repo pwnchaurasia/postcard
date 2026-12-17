@@ -1,6 +1,6 @@
 """Knowing about and installing new Postcard versions.
 
-    latest version   the `version = "…"` line of pyproject.toml on GitHub (default branch): exactly what
+    latest version   `__version__` in src/postcard/__init__.py on GitHub (default branch): exactly what
                      `uv tool upgrade postcard` would install, and it needs no release process.
     install kind     read from the uv tool receipt next to the running interpreter:
                        uv-git       uv tool install git+https://github.com/…   → uv tool upgrade postcard
@@ -29,7 +29,7 @@ from . import __version__
 
 DEFAULT_REPO = "pwnchaurasia/postcard"
 CHECK_EVERY_S = 24 * 3600
-VERSION_RE = re.compile(r'(?m)^version\s*=\s*"([^"]+)"')
+VERSION_RE = re.compile(r'(?m)^(?:__version__|version)\s*=\s*"([^"]+)"')
 GITHUB_RE = re.compile(r"github\.com[/:]([^/]+/[^/@#?]+?)(?:\.git)?(?:[@#?].*)?$")
 
 
@@ -102,14 +102,17 @@ def _repo_of_checkout(path: Path) -> str:
 
 def fetch_latest(repo: str, timeout: float = 5) -> str | None:
     """The version on GitHub's default branch, or None if it can't be reached."""
-    url = f"https://raw.githubusercontent.com/{repo}/HEAD/pyproject.toml"
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "postcard-update-check"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            m = VERSION_RE.search(r.read().decode("utf-8", "replace"))
-            return m.group(1) if m else None
-    except OSError:
-        return None
+    # __init__.py is the source of truth; pyproject.toml is the fallback for versions before 0.3.1.
+    for path in ("src/postcard/__init__.py", "pyproject.toml"):
+        try:
+            req = urllib.request.Request(f"https://raw.githubusercontent.com/{repo}/HEAD/{path}",
+                                         headers={"User-Agent": "postcard-update-check"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                if m := VERSION_RE.search(r.read().decode("utf-8", "replace")):
+                    return m.group(1)
+        except OSError:
+            continue
+    return None
 
 
 # --- the daily notice -----------------------------------------------------------

@@ -1,7 +1,7 @@
 {
   "id": "postcard-bridge",
   "name": "Postcard Bridge",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "minAppVersion": "1.5.0",
   "description": "Renders notes with Obsidian's own engine for the postcard CLI, and shows each note's Postcard link and Airmail status.",
   "author": "pwnchaurasia",

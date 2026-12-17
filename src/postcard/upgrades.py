@@ -24,7 +24,8 @@ NOTES: dict[str, tuple[list[str], list[str]]] = {
     "0.3.1": (
         ["⬆️ `postcard update`: updates Postcard, its dependencies and the Obsidian plugin in one go.",
          "🔔 Postcard tells you (once a day) when a new version is out.",
-         "🩺 `postcard doctor` checks your version and dependencies; a missing dependency now shows the fix."],
+         "🩺 `postcard doctor` checks your version and dependencies; a missing dependency now shows the fix.",
+         "🧩 Obsidian plugin 0.3.1: Settings → Postcard Bridge explains every feature, and a one-time notice says what's new."],
         [],
     ),
 }

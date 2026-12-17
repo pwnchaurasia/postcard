@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "postcard"
-version = "0.3.1"
+dynamic = ["version"]  # from src/postcard/__init__.py, the only place the version is written
 description = "Share Obsidian notes and folders as unlisted pages on your own server, rendered exactly like your vault."
 readme = "README.md"
 license = "MIT"
@@ -23,6 +23,9 @@ postcard = "postcard.entry:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
+
+[tool.hatch.version]
+path = "src/postcard/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/postcard"]

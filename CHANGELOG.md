@@ -9,6 +9,7 @@ notes below). Anything under **Do this yourself** is a one-time step on your ser
 - ⬆️ `postcard update`: updates Postcard, its dependencies and the Obsidian plugin in one go, then shows what's new.
 - 🔔 A one-line notice (checked once a day, in the background) when a new version is out.
 - 🩺 `postcard doctor` checks your version and dependencies; a missing dependency shows the fix instead of a traceback.
+- 🧩 Obsidian plugin 0.3.1: Settings → Postcard Bridge explains every feature; a one-time notice says what's new.
 
 If you're on 0.3.0, update this one time by hand (0.3.0 has no `postcard update` yet):
 `uv tool upgrade postcard` (or, for an editable checkout, `uv tool install --reinstall --editable .`).

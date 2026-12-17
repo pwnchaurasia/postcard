@@ -10,7 +10,7 @@ import * as path from "path";
 const AGENT_PLIST = path.join(os.homedir(), "Library", "LaunchAgents", "dev.postcard.airmail.plist");
 
 const WHATS_NEW: Record<string, string> = {
-	"0.3.0":
+	"0.3.1":
 		"📮 Postcard Bridge 0.3\n\n" +
 		"• Status-bar badge: 🔗 live · 🔒 sealed · 📁 in a published folder · ✈️ Airmail. Click to copy the link.\n" +
 		"• Cmd+P → “Airmail” to auto-publish a note or folder after you stop editing.\n\n" +
@@ -101,6 +101,8 @@ export async function showWhatsNew(plugin: Plugin) {
 	const data = ((await plugin.loadData()) ?? {}) as { seenVersion?: string };
 	const v = plugin.manifest.version;
 	if (data.seenVersion === v) return;
-	if (WHATS_NEW[v]) new Notice(WHATS_NEW[v], 20_000);
+	const text = WHATS_NEW[v] ?? `📮 Postcard Bridge updated to ${v}.\n\nWhat's new: run \`postcard update\` (or see CHANGELOG.md). Everything Postcard can do: Settings → Postcard Bridge.`;
+	if (data.seenVersion) new Notice(text, 20_000); // not on a first install: nothing is "new" yet
+	else if (WHATS_NEW[v]) new Notice(text, 20_000);
 	await plugin.saveData({ ...data, seenVersion: v });
 }

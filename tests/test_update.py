@@ -1,6 +1,7 @@
 """postcard update, the daily notice, the friendly missing-dependency message, version bookkeeping."""
 
 import importlib.abc
+import json
 import subprocess
 import sys
 import tomllib
@@ -16,10 +17,15 @@ from .test_folders import run  # noqa: F401  (fixture)
 ROOT = Path(__file__).parent.parent
 
 
-def test_versions_agree_everywhere():
-    """pyproject (what the update check reads), __version__, and the newest upgrade notes."""
-    assert tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"] == __version__
-    assert max(upgrades.NOTES, key=selfupdate.parse_version) == __version__
+def test_version_lives_in_one_place():
+    """__init__.py is the only source; everything else reads it or is generated from it."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    assert "version" not in project and "version" in project["dynamic"]
+    assert "version" not in json.loads((ROOT / "plugin" / "package.json").read_text())
+    assert selfupdate.VERSION_RE.search((ROOT / "src" / "postcard" / "__init__.py").read_text()).group(1) == __version__
+    assert max(upgrades.NOTES, key=selfupdate.parse_version) == __version__, "add release notes to upgrades.py"
+    for manifest in (ROOT / "plugin" / "manifest.json", ROOT / "src" / "postcard" / "bridge" / "manifest.json"):
+        assert json.loads(manifest.read_text())["version"] == __version__, "rebuild the plugin: cd plugin && npm run build"
 
 
 def test_newer_and_between():
@@ -76,7 +82,7 @@ def test_update_finish_installs_plugin_and_shows_steps(cfg, run):
     assert installed_plugin_version(cfg.vault) is None
     r = run("update", "--finish", "--from", "0.1.0")
     assert r.exit_code == 0, r.output
-    assert installed_plugin_version(cfg.vault) == "0.3.0"
+    assert installed_plugin_version(cfg.vault) == __version__
     assert "What's new in 0.2.0" in r.output and "What's new in 0.3.0" in r.output and "Do this yourself" in r.output
 
 
@@ -84,7 +90,21 @@ def test_up_to_date_update_still_checks_the_plugin(cfg, run, monkeypatch):
     monkeypatch.setattr(selfupdate, "detect_install", lambda: selfupdate.Install("uv-git", "x", "someone/postcard"))
     monkeypatch.setattr(selfupdate, "fetch_latest", lambda repo, timeout=5: __version__)
     r = run("update")
-    assert "Already the latest" in r.output and installed_plugin_version(cfg.vault) == "0.3.0"
+    assert "Already the latest" in r.output and installed_plugin_version(cfg.vault) == __version__
+
+
+def test_same_version_but_different_build_is_reinstalled(cfg, run):
+    from postcard.render import plugin_current, plugin_install_dir
+    run("update", "--finish")
+    assert plugin_current(cfg.vault)
+    (plugin_install_dir(cfg.vault) / "main.js").write_text("// an older build, same version number")
+    assert not plugin_current(cfg.vault)
+    r = run("update", "--finish")
+    assert "newer build" in r.output and plugin_current(cfg.vault)
+    assert "reload Obsidian" in r.output and "Reload app without saving" in r.output
+    assert r.output.rstrip().endswith("╯"), "the reload step must be the last thing printed"
+    r = run("update", "--finish")  # plugin already current: no reload nag
+    assert "reload Obsidian" not in r.output
 
 
 def test_missing_dependency_gives_the_fix_not_a_traceback(monkeypatch, capsys):
