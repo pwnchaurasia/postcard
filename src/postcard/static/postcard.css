@@ -133,3 +133,30 @@ body.postcard .workspace-split.postcard-sidebar {
   .markdown-rendered table { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .markdown-rendered pre { max-width: 100%; overflow-x: auto; }
 }
+
+/* ---- Folder search --------------------------------------------------------------------------- */
+.postcard-search { padding: 0 6px 10px; }
+.postcard-search input {
+  width: 100%; padding: 6px 10px; font: inherit; font-size: var(--font-ui-small, 13px);
+  color: var(--text-normal); background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s, 6px);
+}
+.postcard-search input:focus { outline: 2px solid var(--interactive-accent); outline-offset: -1px; }
+.postcard-search-results { display: flex; flex-direction: column; gap: 2px; padding: 0 4px; }
+.postcard-hit { display: block; padding: 6px 8px; border-radius: var(--radius-s, 6px); text-decoration: none !important; color: var(--text-normal) !important; }
+.postcard-hit:hover { background: var(--background-modifier-hover); }
+.postcard-hit b { display: block; font-size: var(--font-ui-small, 13px); }
+.postcard-hit small { display: block; color: var(--text-muted); font-size: var(--font-ui-smaller, 12px); line-height: 1.35; }
+.postcard-hit mark { background: var(--text-highlight-bg, rgba(255, 208, 0, .4)); color: inherit; border-radius: 2px; }
+.postcard-nohit { padding: 8px; color: var(--text-faint); font-size: var(--font-ui-small, 13px); }
+
+/* ---- Sealed (locked) pages ------------------------------------------------------------------- */
+.postcard-lock { text-align: center; padding: 18vh 0 4em; color: var(--text-muted); }
+.postcard-lock-icon { font-size: 3em; }
+.postcard-lock form { display: flex; gap: 8px; justify-content: center; margin-top: 1em; }
+.postcard-lock form[hidden] { display: none; }
+.postcard-lock input {
+  padding: 8px 12px; font: inherit; color: var(--text-normal); background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s, 6px); min-width: 0; width: 220px;
+}
+.postcard-lock button { padding: 8px 16px; font: inherit; cursor: pointer; }

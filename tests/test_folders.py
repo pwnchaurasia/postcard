@@ -165,3 +165,14 @@ def test_find_latest_breaks_timestamp_ties_by_registry_order():
         "NewNewNew123": {"kind": "folder", "source": "F", "updated": same},
     }}
     assert find_latest(reg, "F")[0] == "NewNewNew123"
+
+
+def test_find_latest_uses_seq_after_a_registry_reload():
+    """registry.json is saved with sorted keys, so dict order can't tell which same-second entry is newer."""
+    from postcard.folders import find_latest
+    same = "2026-10-10T12:00:00"
+    reg = {"pages": {
+        "AAAnewer1234": {"kind": "folder", "source": "F", "updated": same, "seq": 2},
+        "ZZZolder1234": {"kind": "folder", "source": "F", "updated": same, "seq": 1},
+    }}
+    assert find_latest(reg, "F")[0] == "AAAnewer1234"

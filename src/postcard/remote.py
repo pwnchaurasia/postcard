@@ -118,21 +118,27 @@ class Remote:
             f"rm -rf {q(old)}"
         )
 
-    def upload_home(self, html: Path) -> None:
-        """The mailbox page at "/" (also nginx's 404 page). Lives at site/_home.html."""
+    def upload_home(self, html: Path, sw: Path | None = None) -> None:
+        """The mailbox page at "/" (also nginx's 404 page) at site/_home.html, and the offline service worker
+        at site/_sw.js (nginx serves it as /sw.js)."""
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copy(html, Path(tmp) / "_home.html")
+            if sw is not None:
+                shutil.copy(sw, Path(tmp) / "_sw.js")
             self.ensure_layout()
             self.push(Path(tmp), self.path("site"))
-        self.run(f"chmod 644 {shlex.quote(self.path('site', '_home.html'))}")
+        files = " ".join(shlex.quote(self.path("site", f)) for f in (["_home.html"] + (["_sw.js"] if sw else [])))
+        self.run(f"chmod 644 {files}")
 
-    def upload_index(self, html_text: str, path: str) -> None:
-        """The private index page at site/<path>/index.html."""
+    def upload_index(self, html_text: str, path: str, shared: Path | None = None) -> None:
+        """The private index page at site/<path>/index.html (+ its icon/manifest into site/_s/)."""
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "index.html").write_text(html_text, encoding="utf-8")
             self.ensure_layout()
+            if shared is not None and shared.is_dir():
+                self.push(shared, self.path("site", "_s"), ignore_existing=True)
             self.push(Path(tmp), self.path("site", path), delete=True)
-        self.run(f"chmod -R u=rwX,go=rX {shlex.quote(self.path('site', path))}")
+        self.run(f"chmod -R u=rwX,go=rX {shlex.quote(self.path('site', path))} {shlex.quote(self.path('site', '_s'))}")
 
     def unpublish_page(self, page_id: str, trash_days: int) -> None:
         q = shlex.quote

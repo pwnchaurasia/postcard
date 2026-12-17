@@ -36,7 +36,7 @@ def test_build_layout(cfg, fake_renderer):
     assert '<div class="inline-title">Vietnam Micro Blog</div>' in html
     assert 'noindex' in html and "🇻🇳" in html
     assert "__POSTCARD_ASSET__" not in html
-    imgs = list((site / "AbCdEf123456" / "a").iterdir())
+    imgs = [p for p in (site / "AbCdEf123456" / "a").iterdir() if not p.name.startswith("manifest-")]
     assert len(imgs) == 1 and imgs[0].suffix == ".webp" and f"/AbCdEf123456/a/{imgs[0].name}" in html
     css = (site / "_s" / result.css_name).read_text()
     assert "--text-title-h1:#289aff" in css  # Dark Moss made it in

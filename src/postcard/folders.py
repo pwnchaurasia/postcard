@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .build import BuildResult, NavContext, PageOptions, build_css, build_page
+from .build import BuildResult, NavContext, PageOptions, _hashed_name, _text, build_css, build_page
 from .config import Config, PostcardError
 from .core import RenderOptions, Renderer
 from .render import RenderRequest, Rendered
@@ -51,6 +51,7 @@ class FolderPlan:
     skipped: list[tuple[str, list[str]]] = field(default_factory=list)  # (rel, errors)
     warnings: list[tuple[str, str]] = field(default_factory=list)
     info: list[str] = field(default_factory=list)
+    findings: dict[str, dict[str, list[str]]] = field(default_factory=dict)  # note vault path -> warning -> findings
 
     @property
     def title(self) -> str:
@@ -100,6 +101,7 @@ def plan(cfg: Config, folder: Path, index: VaultIndex | None = None) -> FolderPl
     index = index or VaultIndex(cfg.vault)
     pages: list[FolderPage] = []
     skipped, warnings, info = [], [], []
+    findings: dict[str, dict[str, list[str]]] = {}
     used: set[str] = set(RESERVED_SLUGS)
     for path in scan(folder):
         rel = path.relative_to(folder).as_posix()
@@ -109,6 +111,8 @@ def plan(cfg: Config, folder: Path, index: VaultIndex | None = None) -> FolderPl
             skipped.append((rel, report.errors))
             continue
         warnings += [(rel, w) for w in report.warnings]
+        if report.findings:
+            findings[note.rel] = report.findings
         info += [f"{rel}: {i}" for i in report.info if "snapshot" not in i]
         slug = base = slugify(path.stem)
         n = 2
@@ -121,7 +125,8 @@ def plan(cfg: Config, folder: Path, index: VaultIndex | None = None) -> FolderPl
         raise PostcardError(f"Nothing to publish in {folder.name}.{detail}")
     top_level = [p for p in pages if "/" not in p.rel]
     home = next((p for p in top_level if HOME_NAMES.search(Path(p.rel).stem)), (top_level or pages)[0])
-    return FolderPlan(folder=folder, pages=pages, home=home, skipped=skipped, warnings=warnings, info=info)
+    return FolderPlan(folder=folder, pages=pages, home=home, skipped=skipped, warnings=warnings, info=info,
+                      findings=findings)
 
 
 # --- rendering (with a cache, so republishing only re-renders notes that changed) -------------
@@ -180,11 +185,12 @@ def _prune(cache: Path, days: int = 30) -> None:
 # --- building -----------------------------------------------------------------
 
 def build_folder(cfg: Config, fplan: FolderPlan, page_id: str, rendered: dict[str, Rendered], css_render: Rendered,
-                 site: Path, mode: str, index: VaultIndex | None = None) -> list[BuildResult]:
+                 site: Path, mode: str, index: VaultIndex | None = None, expires: datetime | None = None) -> list[BuildResult]:
     root = site / page_id
     if root.exists():
         shutil.rmtree(root)
     css_name = build_css(css_render, site)
+    search_src = write_search(root, page_id, fplan, rendered)
     index = index or VaultIndex(cfg.vault)
     now = datetime.now()
     results = []
@@ -197,13 +203,26 @@ def build_folder(cfg: Config, fplan: FolderPlan, page_id: str, rendered: dict[st
             home_href=f"/{page_id}/{fplan.slug}",
             sidebar_html=sidebar(fplan, page_id, page),
             pager_html=pager(page_id, prev_p, next_p),
+            search_src=search_src,
         )
         opts = PageOptions(page_id=page_id, title=page.title, slug=page.slug,
-                           url=cfg.page_url(page_id, page.slug), mode=mode, updated=now)
+                           url=cfg.page_url(page_id, page.slug), mode=mode, updated=now, expires=expires,
+                           app_name=fplan.title, start_url=f"/{page_id}/{fplan.slug}")
         # The home note is also the folder's own page (/<id>/ and /<id>/<folder-slug>).
         for path in [page.slug, ""] if page is fplan.home else [page.slug]:
             results.append(build_page(rendered[page.rel], page.note, opts, site, css_name, index, page_path=path, nav=nav))
     return results
+
+
+def write_search(root: Path, page_id: str, fplan: FolderPlan, rendered: dict[str, Rendered]) -> str:
+    """<id>/a/search-<hash>.json: every page's title and plain text, for the sidebar's search box.
+    It sits next to the images, so nginx serves it with the existing asset rule (no config change)."""
+    entries = [{"t": p.title, "u": f"/{page_id}/{p.slug}", "x": _text(rendered[p.rel].content)} for p in fplan.pages]
+    data = json.dumps(entries, ensure_ascii=False, separators=(",", ":")).encode()
+    name = "search-" + _hashed_name(data, "json")
+    (root / "a").mkdir(parents=True, exist_ok=True)
+    (root / "a" / name).write_bytes(data)
+    return f"/{page_id}/a/{name}"
 
 
 def sidebar(fplan: FolderPlan, page_id: str, active: FolderPage) -> str:
@@ -273,15 +292,23 @@ def find_latest(registry: dict, folder_rel: str) -> tuple[str, dict] | None:
     matches = [(pid, e) for pid, e in registry["pages"].items() if e.get("kind") == "folder" and e.get("source") == folder_rel]
     if not matches:
         return None
-    # Timestamps have 1-second resolution; on a tie the entry added to the registry later is the newer one.
-    _, latest = max(enumerate(matches), key=lambda im: (im[1][1].get("updated", ""), im[0]))
+    # Timestamps have 1-second resolution; on a tie the higher publish sequence number is the newer one.
+    # (The registry is saved with sorted keys, so its order after a reload says nothing about age.)
+    _, latest = max(enumerate(matches), key=lambda im: (im[1][1].get("updated", ""), im[1][1].get("seq", 0), im[0]))
     return latest
 
 
-def record(cfg: Config, registry: dict, fplan: FolderPlan, page_id: str, ropts: RenderOptions, content_hash: str) -> dict:
+def record(cfg: Config, registry: dict, fplan: FolderPlan, page_id: str, ropts: RenderOptions, content_hash: str,
+           expires: str | None = None) -> dict:
     now = now_iso()
     prev = registry["pages"].get(page_id, {})
     folder_rel = fplan.folder.relative_to(cfg.vault).as_posix()
+    # Per-page change times, so the index can show what's new inside a folder.
+    was_live = prev.get("status") == "live"
+    prev_hashes, prev_updated = (prev.get("page_hashes", {}), prev.get("page_updated", {})) if was_live else ({}, {})
+    hashes = {p.note.rel: p.note.content_hash(*ropts.fingerprint()) for p in fplan.pages}
+    page_updated = {rel: prev_updated[rel] if prev_hashes.get(rel) == h and rel in prev_updated else now
+                    for rel, h in hashes.items()}
     entry = {
         "kind": "folder",
         "title": fplan.title,
@@ -295,7 +322,12 @@ def record(cfg: Config, registry: dict, fplan: FolderPlan, page_id: str, ropts: 
         "theme": ropts.theme,
         "mode": ropts.mode,
         "pages": {p.note.rel: p.slug for p in fplan.pages},
+        "page_hashes": hashes,
+        "page_updated": page_updated,
     }
+    if expires:
+        entry["expires"] = expires
+    registry["seq"] = entry["seq"] = registry.get("seq", 0) + 1
     registry["pages"][page_id] = entry
     return entry
 
@@ -311,10 +343,16 @@ def read_local_state(cfg: Config) -> dict:
         return {}
 
 
-def write_local_state(cfg: Config, folder_rel: str, page_id: str, url: str, status: str) -> None:
-    """A copy in the vault (iCloud) so a lost server can be rebuilt with the same links."""
+def write_local_state(cfg: Config, folder_rel: str, page_id: str, url: str, status: str,
+                      pages: dict[str, str] | None = None, expires: str | None = None) -> None:
+    """A copy in the vault (iCloud) so a lost server can be rebuilt with the same links. `pages` (vault path ->
+    URL) lets the Obsidian plugin show the link of any note inside a published folder."""
     state = read_local_state(cfg)
-    state[folder_rel] = {"id": page_id, "url": url, "status": status, "updated": now_iso()}
+    prev = state.get(folder_rel, {})
+    state[folder_rel] = {"id": page_id, "url": url, "status": status, "updated": now_iso(),
+                         "pages": pages if pages is not None else prev.get("pages", {})}
+    if expires and status == "live":
+        state[folder_rel]["expires"] = expires
     path = local_state_path(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state, indent=2, sort_keys=True))
