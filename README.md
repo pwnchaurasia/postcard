@@ -358,9 +358,8 @@ there. To release:
 2. Add notes to `CHANGELOG.md` and `src/postcard/upgrades.py`.
 3. `cd plugin && npm run build`. This writes the version into both plugin manifests.
 4. `uv run pytest`. A test fails if you skipped step 2 or 3.
-5. Push to `main`. Users see the update within a day.
-
-Tag it (`git tag v0.3.1 && git push --tags`) so people can pin a version.
+5. Push to `main`. Users see the update within a day. Once the tests pass, GitHub creates the release (tag
+   `v<version>`, notes from that version's `CHANGELOG.md` section) by itself: `.github/workflows/release.yml`.
 
 ## New laptop
 

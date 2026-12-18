@@ -1,0 +1,43 @@
+# Creates a GitHub release (tag v<version> + notes from CHANGELOG.md) whenever a new __version__ lands on main
+# and the tests pass. Releasing stays: bump src/postcard/__init__.py, add a CHANGELOG section, push.
+name: release
+
+on:
+  workflow_run:
+    workflows: [test]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:   # Actions tab → release → Run workflow (e.g. to retry)
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Release this version if it's new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -nE 's/^__version__ = "([^"]+)"/\1/p' src/postcard/__init__.py)
+          [ -n "$version" ] || { echo "No __version__ in src/postcard/__init__.py"; exit 1; }
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "v$version is already released; nothing to do."
+            exit 0
+          fi
+          # This version's section of CHANGELOG.md: from "## <version>" up to the next "## ".
+          awk -v v="$version" '$0 == "## " v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+          cat >> notes.md <<EOF
+
+          ---
+          **Already using Postcard?** Run \`postcard update\`, then reload Obsidian (Cmd+P → "Reload app without saving").
+          **New here?** \`uv tool install git+https://github.com/${GITHUB_REPOSITORY}\`, then \`postcard init\` (see the README).
+          EOF
+          gh release create "v$version" --target "$(git rev-parse HEAD)" --title "Postcard $version" --notes-file notes.md
