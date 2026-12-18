@@ -9,6 +9,7 @@
  */
 import { App, Component, MarkdownRenderer, Notice, Plugin, TFile, getFrontMatterInfo } from "obsidian";
 import { PostcardBadge } from "./badge";
+import { registerQuizCommands } from "./quiz";
 import { PostcardSettingTab, showWhatsNew } from "./help";
 import * as fs from "fs";
 import * as os from "os";
@@ -52,6 +53,7 @@ export default class PostcardBridge extends Plugin {
 			this.busy = this.busy.then(() => this.handle(params.req)).catch(() => {});
 		});
 		new PostcardBadge(this).load();
+		registerQuizCommands(this);
 		this.addSettingTab(new PostcardSettingTab(this.app, this));
 		this.app.workspace.onLayoutReady(() => void showWhatsNew(this));
 	}

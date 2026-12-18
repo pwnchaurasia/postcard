@@ -115,3 +115,17 @@ def obsidian_appearance(vault: Path) -> dict:
         return json.loads((vault / ".obsidian" / "appearance.json").read_text())
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def set_section(cfg: Config, section: str, values: dict[str, str]) -> None:
+    """Replace one `[section]` of the vault's config.toml (string values), leaving the rest of the file alone."""
+    import json
+    import re
+    text = cfg.config_path.read_text()
+    body = "".join(f"{k} = {json.dumps(v)}\n" for k, v in values.items() if v)
+    block = f"[{section}]\n{body}"
+    m = re.search(rf"(?ms)^\[{re.escape(section)}\]\s*$.*?(?=^\[|\Z)", text)
+    text = (text[: m.start()] + block + ("\n" if m.end() < len(text) else "") + text[m.end():]) if m \
+        else text.rstrip("\n") + f"\n\n{block}"
+    cfg.config_path.write_text(text)
+    cfg.extra[section] = dict(values)

@@ -76,7 +76,7 @@ class Remote:
 
     def ensure_layout(self) -> None:
         q = shlex.quote
-        self.run(f"mkdir -p {q(self.path('site', '_s'))} {q(self.path('trash'))}")
+        self.run(f"mkdir -p {q(self.path('site', '_s'))} {q(self.path('trash'))} {q(self.path('logs'))}")
 
     def ping(self) -> str:
         return self.run("echo ok && id -un").strip()

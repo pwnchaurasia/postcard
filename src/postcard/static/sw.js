@@ -4,6 +4,7 @@
  *    expired, rotated) is deleted from the cache too, so taking a link down also removes it from phones.
  *  - /_s/* and /<id>/a/*: content-hashed, never change: cache first.
  *  - Pages post {type: "precache", urls} to save a whole folder (or, from the index, everything).
+ *    Those background fetches carry X-Postcard-Precache: 1 so `postcard stats` doesn't count them as views.
  */
 const CACHE = "postcard-v1";
 const IMMUTABLE = /^\/(_s|[A-Za-z0-9]{12}\/a)\/[^/]+$/;
@@ -94,7 +95,7 @@ self.addEventListener("message", (e) => {
       if (!msg.force && now - (recent.get(key) || 0) < 3600e3) continue;
       recent.set(key, now);
       try {
-        const res = await fetch(key, { credentials: "same-origin" });
+        const res = await fetch(key, { credentials: "same-origin", headers: { "X-Postcard-Precache": "1" } });
         await savePage(cache, res, key);
         if (res.ok) { await cacheAssets(cache, await res.clone().text(), self.location.origin + key); n++; }
       } catch (_) { /* offline: keep what we have */ }

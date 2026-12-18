@@ -124,11 +124,13 @@ the output of `postcard server nginx`.
 | `postcard status <note or folder>` | Live? Changed since publishing? |
 | `postcard open <note or folder>` | Open the live page. |
 | `postcard airmail on` / `off <note or folder>` | Keep it updated automatically (see [Airmail](#airmail-)). Also `airmail list`, `start`, `stop`, `run`. |
-| `postcard index [--new]` | Your private page linking to everything live (see below). `--new` moves it to a new secret path. |
+| `postcard index [--new]` | Your private page linking to everything live (see below). `--new` moves it to a new secret path; `--password` locks it. |
+| `postcard stats [note or folder]` | How often pages were opened, by roughly how many people, and when (see [View counts](#view-counts-)). `--days 7` |
+| `postcard quiz <note or folder>` | Tap-to-reveal questions from your notes, written by the AI you connect with `postcard ai setup` (see [Quizzes](#quizzes-)). |
 | `postcard themes list` / `add "<name>"` | Themes you can publish with; download any community theme. |
 | `postcard server nginx` / `setup` / `home` | Print the nginx config / create the server folders / upload the landing page and offline-reading worker. |
 | `postcard plugin install` | Install or update the Obsidian plugin in your vault (then reload Obsidian). |
-| `postcard doctor` | Vault, plugin, SSH, server, DNS, HTTPS checks. |
+| `postcard doctor` | Vault, plugin, SSH, server, DNS, HTTPS certificate, pages, private index and view-counting checks. |
 
 `<note or folder>` can be a path, part of a note's name (`postcard publish vietnam`), or a folder's exact name
 (`postcard publish Deployment`).
@@ -261,6 +263,49 @@ rotate, so taken-down pages disappear from it.
 
 Without a password it's unlisted, not private: anyone with the URL sees the whole list. With one, they also need
 the password to see the list. The pages it links to stay unlisted, as always.
+
+## View counts 👀
+
+`postcard stats` shows, for every live page: how many times it was opened, by roughly how many people, and
+when last. `postcard stats "AI Notes"` zooms into one note or folder (per page for folders); `--days 7` limits it
+to the last week.
+
+It's counted by nginx on your server, into `<root>/logs/views.log`. Nothing is added to the pages: no cookies, no
+scripts, no third parties. Link previews (WhatsApp, Slack, iMessage…) and bots are shown separately, background
+downloads for offline reading don't count, and "people" is a rough count of different browsers/networks. Your
+own visits count too.
+
+One-time server setup:
+
+1. `postcard server setup` (creates the `logs` folder).
+2. `postcard server nginx` prints a `log_format postcard_views …` line (it goes above `server {`) and two
+   `access_log` lines inside the page block. Add them to your site config, then `nginx -t && systemctl reload nginx`.
+3. `postcard server home` (the updated offline worker, which marks its background downloads).
+
+The log grows by about 200 bytes per view. To cap it, add it to logrotate, or just empty it now and then.
+
+## Quizzes 🧠
+
+`postcard quiz "Week 3.md"` (or a whole folder) asks an AI to write questions that make you recall, explain and
+apply what's in your notes. It writes them into a new note next to yours, `Week 3 — Quiz.md` (for a folder,
+`Quiz — <Folder>.md` inside it). Each question is a collapsed callout: tap it to see the answer, in Obsidian and
+on the published page. Run it again for fresh questions. It only ever overwrites its own quiz notes.
+
+In Obsidian: **Cmd+P → "Make a quiz from this note"** (or "…from this note's folder").
+
+Connect your AI once with `postcard ai setup`:
+
+| Choice | Key |
+|---|---|
+| Claude (Anthropic) | an API key from console.anthropic.com, or nothing if you've run `ant auth login` / set `ANTHROPIC_API_KEY` |
+| OpenAI, Gemini, OpenRouter | that service's API key |
+| Ollama | none: it runs on your Mac, free |
+| Any other OpenAI-compatible server | its base URL and key |
+
+The key is saved in your macOS Keychain, never in the vault. The choice of provider and model goes into
+`.postcard/config.toml` under `[ai]`. Your notes are sent to the AI you picked, so pick one you trust with them;
+`%%comments%%` are left out. Claude requests use Anthropic's automatic fallback model if a safety check declines
+them. `postcard ai show` tells you what's connected.
 
 ## Reading offline (phone home screen)
 

@@ -4,6 +4,17 @@ Update with `postcard update` (it updates the command, its dependencies and the 
 notes below). Anything under **Do this yourself** is a one-time step on your server.
 `src/postcard/upgrades.py` holds the same notes for `postcard update`; keep both in sync.
 
+## 0.4.0
+
+- 🧠 `postcard quiz <note or folder>`: tap-to-reveal questions written by the AI you choose (Claude, OpenAI, Gemini, OpenRouter, Ollama). Connect it once: `postcard ai setup`. In Obsidian: Cmd+P → “Make a quiz”.
+- 👀 `postcard stats`: how often each page was opened, by roughly how many people, and when. Counted on your server; nothing added to the pages.
+- 🩺 `postcard doctor` also checks your HTTPS certificate, that pages and the private index load, the index password and view counting.
+- 🙈 The private index no longer shows where notes live in your vault.
+
+**Do this yourself** (both optional):
+- View counts (optional): `postcard server setup`, then add the `log_format postcard_views` line and the two `access_log` lines from `postcard server nginx` to your site config, `nginx -t && systemctl reload nginx`, and `postcard server home`. Details: `postcard guide stats`.
+- Quizzes (optional): `postcard ai setup` once.
+
 ## 0.3.5
 
 - 🔒 Sealed folders: `postcard publish <folder> --password`. Every page, the sidebar and the search are encrypted; readers type the password once per tab.

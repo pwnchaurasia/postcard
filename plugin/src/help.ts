@@ -15,6 +15,12 @@ const WHATS_NEW: Record<string, string> = {
 		"• Status-bar badge: 🔗 live · 🔒 sealed · 📁 in a published folder · ✈️ Airmail. Click to copy the link.\n" +
 		"• Cmd+P → “Airmail” to auto-publish a note or folder after you stop editing.\n\n" +
 		"Everything Postcard can do: Settings → Postcard Bridge.",
+	"0.4.0":
+		"📮 Postcard Bridge 0.4\n\n" +
+		"• 🧠 Cmd+P → “Make a quiz” turns this note (or its folder) into tap-to-reveal questions, written by the AI you " +
+		"connect once in Terminal: postcard ai setup.\n" +
+		"• 👀 postcard stats: who opened your pages.\n\n" +
+		"Everything Postcard can do: Settings → Postcard Bridge.",
 };
 
 const FEATURES: [string, string, string][] = [
@@ -25,6 +31,8 @@ const FEATURES: [string, string, string][] = [
 	["🔒 Sealed pages", "Encrypted on your Mac; the key travels in the link (or use --password).", 'postcard publish "Passport.md" --lock'],
 	["📇 Private index", "One secret page listing everything live, with dots on what's new.", "postcard index --open"],
 	["📱 Offline", "On your phone: Share → Add to Home Screen. Folders save all their pages.", ""],
+	["🧠 Quiz", "Tap-to-reveal questions from a note or folder, written by the AI you connect (Claude, OpenAI, Gemini, Ollama…). Connect once in Terminal: postcard ai setup.", 'postcard quiz "Week 3.md"'],
+	["👀 Views", "Who opened your pages, and when (counted on your server, no tracking in the page).", "postcard stats"],
 ];
 
 const BADGES: [string, string][] = [
@@ -40,6 +48,8 @@ const COMMANDS = [
 	"Copy this note's Postcard link",
 	"Airmail: turn on/off for this note",
 	"Airmail: turn on/off for this note's folder",
+	"Make a quiz from this note",
+	"Make a quiz from this note's folder",
 ];
 
 export class PostcardSettingTab extends PluginSettingTab {

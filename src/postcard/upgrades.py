@@ -28,7 +28,7 @@ NOTES: dict[str, tuple[list[str], list[str]]] = {
          "🧩 Obsidian plugin 0.3.1: Settings → Postcard Bridge explains every feature, and a one-time notice says what's new."],
         [],
     ),
-    "0.3.2": (
+    "0.3.5": (
         ['🔒 Sealed folders: `postcard publish <folder> --password`. Every page, the sidebar and the search are encrypted; readers type the password once per tab.',
          '🔐 `postcard index --password`: your private index can have a password too.',
          '🙈 An index without a password no longer shows the titles of sealed notes and folders.',
@@ -36,6 +36,14 @@ NOTES: dict[str, tuple[list[str], list[str]]] = {
          '🔢 `postcard --version`. The version now lives only in `src/postcard/__init__.py`; the plugin picks it up on install.',
          '🔄 After an update that changes the Obsidian plugin, Postcard ends with how to reload Obsidian.'],
         ["Already-published sealed notes get the new password screen the next time you publish them."],
+    ),
+    "0.4.0": (
+        ['🧠 `postcard quiz <note or folder>`: tap-to-reveal questions written by the AI you choose (Claude, OpenAI, Gemini, OpenRouter, Ollama). Connect it once: `postcard ai setup`. In Obsidian: Cmd+P → “Make a quiz”.',
+         '👀 `postcard stats`: how often each page was opened, by roughly how many people, and when. Counted on your server; nothing added to the pages.',
+         '🩺 `postcard doctor` also checks your HTTPS certificate, that pages and the private index load, the index password and view counting.',
+         '🙈 The private index no longer shows where notes live in your vault.'],
+        ['View counts (optional): `postcard server setup`, then add the `log_format postcard_views` line and the two `access_log` lines from `postcard server nginx` to your site config, `nginx -t && systemctl reload nginx`, and `postcard server home`. Details: `postcard guide stats`.',
+         'Quizzes (optional): `postcard ai setup` once.'],
     ),
 }
 

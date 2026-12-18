@@ -71,6 +71,27 @@ index has [bold]Save all for offline[/bold]. Pages refresh when you're online an
 One-time server setup: add the [dim]location = /sw.js[/dim] block from [cyan]postcard server nginx[/cyan], reload nginx,
 then [cyan]postcard server home[/cyan]."""),
 
+    "stats": ("👀 Who opened it? (view counts)", """
+[cyan]postcard stats[/cyan]                  every live page: views, about how many people, last opened
+[cyan]postcard stats "AI Notes"[/cyan]       one note or folder (folders: per page)
+[cyan]postcard stats --days 7[/cyan]         only the last week
+
+Counted by nginx on your server: no cookies, nothing added to the pages. Link previews (WhatsApp, Slack…)
+and bots are shown apart. "People" is a rough count of different browsers/networks; your own visits count too.
+
+One-time server setup:
+  1. [cyan]postcard server setup[/cyan]   (creates the logs folder)
+  2. [cyan]postcard server nginx[/cyan]   → copy the [dim]log_format postcard_views …[/dim] line (above [dim]server {[/dim]) and the two
+     [dim]access_log[/dim] lines in the page block into your site config, then [dim]nginx -t && systemctl reload nginx[/dim]
+  3. [cyan]postcard server home[/cyan]    (offline worker that doesn't count background downloads as views)"""),
+
+    "quiz": ("🧠 Quizzes from your notes", """
+[cyan]postcard ai setup[/cyan]               connect an AI once: Claude, OpenAI, Gemini, OpenRouter, Ollama (key → Keychain)
+[cyan]postcard quiz "Week 3.md"[/cyan]       writes "Week 3 — Quiz.md" next to it: tap a question to see the answer
+[cyan]postcard quiz "AI Notes"[/cyan]        a whole folder (the quiz goes out with the folder)
+[cyan]postcard quiz "Week 3.md" -n 20 -p[/cyan]  20 questions, and publish the quiz
+In Obsidian: Cmd+P → "Make a quiz from this note". Your notes go to the AI you picked; %%comments%% don't."""),
+
     "obsidian": ("🧩 In Obsidian (Postcard Bridge plugin)", """
 Status bar on every note: [bold]🔗 live[/bold] · [bold]🔒 live[/bold] (sealed) · [bold]📁 live in <folder>[/bold] · [bold]✈️[/bold] on Airmail ·
 [bold]✈️ waiting[/bold] · [bold]✈️ held ⚠[/bold] (click for why). Click the badge to copy the link.
@@ -84,13 +105,14 @@ Update the plugin: [cyan]postcard plugin install[/cyan], then Cmd+P → "Reload 
 [cyan]postcard server setup[/cyan] · [cyan]home[/cyan]    create server folders · upload landing page + offline worker
 [cyan]postcard update[/cyan]                 update Postcard + its dependencies + the Obsidian plugin, show what's new
 [cyan]postcard update --check[/cyan]         just check (Postcard also tells you once a day when a new version is out)
-[cyan]postcard doctor[/cyan]                 check versions, vault, plugin, Airmail job, SSH, server, DNS, HTTPS
+[cyan]postcard doctor[/cyan]                 check versions, vault, plugin, Airmail job, SSH, server, DNS, HTTPS certificate,
+                                the private index, view counting and offline reading
 [cyan]postcard themes list[/cyan] · [cyan]add "Minimal"[/cyan]"""),
 }
 
 ALIASES = {"folder": "publish", "folders": "publish", "search": "publish", "risk": "warnings", "accept": "warnings",
            "expiry": "expires", "expire": "expires", "seal": "lock", "password": "lock", "plugin": "obsidian",
-           "badge": "obsidian", "pwa": "offline", "phone": "offline", "doctor": "setup", "server": "setup", "update": "setup", "upgrade": "setup"}
+           "badge": "obsidian", "views": "stats", "ai": "quiz", "quizzes": "quiz", "analytics": "stats", "pwa": "offline", "phone": "offline", "doctor": "setup", "server": "setup", "update": "setup", "upgrade": "setup"}
 
 OVERVIEW = """[bold]Postcard[/bold] shares Obsidian notes and folders as unlisted pages on your own server, rendered exactly like your vault.
 
@@ -101,6 +123,8 @@ OVERVIEW = """[bold]Postcard[/bold] shares Obsidian notes and folders as unliste
   🔒 [bold]lock[/bold]      encrypted pages: key in the link, or a password        [dim]postcard guide lock[/dim]
   📇 [bold]index[/bold]     one private page listing everything live, with "new"   [dim]postcard guide index[/dim]
   📱 [bold]offline[/bold]   home-screen app on your phone, readable without signal [dim]postcard guide offline[/dim]
+  👀 [bold]stats[/bold]     who opened your pages, and when                         [dim]postcard guide stats[/dim]
+  🧠 [bold]quiz[/bold]      tap-to-reveal questions from your notes, by your AI    [dim]postcard guide quiz[/dim]
   🧩 [bold]obsidian[/bold]  status-bar badge + commands inside Obsidian            [dim]postcard guide obsidian[/dim]
   🛠  [bold]setup[/bold]     server, plugin, doctor, [bold]postcard update[/bold]               [dim]postcard guide setup[/dim]
 

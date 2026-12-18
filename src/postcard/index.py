@@ -131,7 +131,7 @@ def render_index(registry: dict, base_url: str, manifest_href: str | None = None
             for rel, slug in pages
         )
         return (
-            f'<details class="item folder" data-text="{e((en.get("title", "") + " " + en.get("source", "")).lower())}" '
+            f'<details class="item folder" data-text="{e(en.get("title", "").lower())}" '
             f'data-updated="{e(en.get("updated", ""))}">'
             f'<summary><span class="t">📁 <a href="{e(en.get("url", ""))}">{e(en.get("title", ""))}</a>{_marks(en)}</span>'
             f'<span class="dim">{len(pages)} notes · {e(_date(en.get("updated")))}</span></summary>'
@@ -142,10 +142,11 @@ def render_index(registry: dict, base_url: str, manifest_href: str | None = None
         if hidden(en):
             return sealed_html(en, "note", "li")
         return (
-            f'<li class="item" data-text="{e((en.get("title", "") + " " + en.get("source", "")).lower())}" '
+            # No vault path: the index may be shared, and folder names say more than the page does.
+            f'<li class="item" data-text="{e(en.get("title", "").lower())}" '
             f'data-updated="{e(en.get("updated", ""))}">'
             f'<a href="{e(en.get("url", ""))}">{e(en.get("title", ""))}</a>{_marks(en)}'
-            f'<span class="dim">{e(str(Path(en.get("source", "")).parent))} · {e(_date(en.get("updated")))}</span></li>'
+            f'<span class="dim">{e(_date(en.get("updated")))}</span></li>'
         )
 
     sections = []

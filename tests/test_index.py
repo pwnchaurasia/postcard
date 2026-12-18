@@ -138,3 +138,15 @@ def test_password_sealed_index(cfg, run, monkeypatch):
     store[cli.INDEX_KEYCHAIN] = "hunter22"
     run("index", "--no-password")
     assert "Vietnam" in index_html(cfg) and 'id="postcard-sealed"' not in index_html(cfg)
+
+
+def test_index_shows_no_vault_paths():
+    reg = {"pages": {
+        "Open12345678": {"status": "live", "title": "GoPro Settings", "source": "03 - Personal/Youtube/GoPro.md",
+                         "url": "https://x/Open12345678/g", "updated": "2026-01-01"},
+        "Fold12345678": {"status": "live", "kind": "folder", "title": "AI Notes", "source": "02 - Study/AI Notes",
+                         "url": "https://x/Fold12345678/ai", "pages": {"02 - Study/AI Notes/Week 1.md": "w1"},
+                         "updated": "2026-01-01"}}}
+    html = render_index(reg, "https://x")
+    assert "GoPro Settings" in html and "AI Notes" in html and "Week 1" in html
+    assert "Personal" not in html and "Youtube" not in html and "02 - Study" not in html

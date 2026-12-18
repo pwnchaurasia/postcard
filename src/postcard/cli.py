@@ -6,12 +6,14 @@ import hashlib
 import json
 import shlex
 import socket
+import ssl
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 import webbrowser
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -25,8 +27,10 @@ from . import __version__, airmail, core, risk, selfupdate, upgrades
 from . import lock as plock
 from . import folders as fold
 from . import index as pindex
+from . import stats as pstats
+from . import quiz as pquiz
 from .build import BuildResult
-from .config import Config, PostcardError, find_vault, load_config, obsidian_appearance, write_config
+from .config import Config, PostcardError, find_vault, load_config, obsidian_appearance, set_section, write_config
 from .core import (
     fresh_site_dir,
     is_id,
@@ -759,6 +763,85 @@ def rotate(note: NoteArg, yes: YesOpt = False):
         _publish_note(cfg, path, o, rotate_from=old)
 
 
+VIEWS_LOG_MISSING = "__postcard_no_views_log__"
+
+
+def _read_views_log(remote: Remote) -> str | None:
+    """The nginx view log, or None when view counting isn't set up on the server yet."""
+    log = shlex.quote(remote.path("logs", "views.log"))
+    out = remote.run(f"if [ -f {log} ]; then cat {log}; else echo {VIEWS_LOG_MISSING}; fi")
+    return None if out.strip() == VIEWS_LOG_MISSING else out
+
+
+def _seen(dt: datetime | None) -> str:
+    return _ago(dt.isoformat(timespec="seconds")) if dt else "—"
+
+
+@app.command()
+def stats(
+    note: Annotated[Optional[str], typer.Argument(help="A note or folder for a closer look (default: everything live).")] = None,
+    days: Annotated[Optional[int], typer.Option("--days", "-d", help="Only the last N days.")] = None,
+):
+    """How often your pages were opened: views, roughly how many people, and when last.
+
+    Counted from a small log nginx keeps on your server (no cookies, nothing added to the pages). Link previews (WhatsApp, Slack…) and bots are shown apart; your own visits count too.
+
+    One-time setup: `postcard guide stats`.
+    """
+    cfg = load_config(find_vault(Path.cwd()))
+    remote = Remote.from_config(cfg)
+    registry = _registry(remote)
+    log = _read_views_log(remote)
+    if log is None:
+        raise PostcardError("View counting isn't set up on your server yet (no logs/views.log).\n"
+                            "  → `postcard guide stats` shows the two nginx lines to add (one time).")
+    since = datetime.now() - timedelta(days=days) if days else None
+    counts = pstats.parse(log, since)
+    span = f"last {days} days" if days else "since counting started"
+
+    if note:
+        cfg, path = _resolve_target(note)
+        if path.is_dir():
+            live = fold.find_live(registry, path.relative_to(cfg.vault).as_posix())
+            page_id, entry = live if live else (None, None)
+        else:
+            page_id = read_note(path, cfg.vault).page_id
+            entry = registry["pages"].get(page_id) if page_id else None
+        if not entry or entry.get("status") != "live":
+            raise PostcardError(f"{path.name} isn't live, so there's nothing to count.")
+        st = counts.get(page_id, pstats.PageStats())
+        console.print(f"[bold]{entry['title']}[/bold]  [dim]({span})[/dim]")
+        console.print(f"👀 {st.views} views · about {st.visitors} people · last opened {_seen(st.last)}"
+                      + (f" · {st.previews} link previews" if st.previews else ""))
+        if entry.get("kind") == "folder" and st.sub_views:
+            by_slug = {slug: Path(rel).stem for rel, slug in entry.get("pages", {}).items()}
+            table = Table(box=None, show_header=True, header_style="dim")
+            table.add_column("Page")
+            table.add_column("Views", justify="right")
+            for slug, n in sorted(st.sub_views.items(), key=lambda kv: -kv[1]):
+                table.add_row(by_slug.get(slug, "(folder home)" if slug in ("", entry.get("slug")) else slug), str(n))
+            console.print(table)
+        return
+
+    live = [(pid, e) for pid, e in registry["pages"].items() if e.get("status") == "live"]
+    if not live:
+        console.print("Nothing is live.")
+        return
+    live.sort(key=lambda kv: (counts.get(kv[0]) and counts[kv[0]].last) or datetime.min, reverse=True)
+    table = Table(title=f"👀 Views ({span})", title_justify="left", box=None, header_style="dim")
+    table.add_column("Page")
+    table.add_column("Views", justify="right")
+    table.add_column("People", justify="right")
+    table.add_column("Last opened")
+    table.add_column("Previews", justify="right", style="dim")
+    for pid, e in live:
+        st = counts.get(pid, pstats.PageStats())
+        table.add_row(("📁 " if e.get("kind") == "folder" else "") + e.get("title", pid),
+                      str(st.views), str(st.visitors), _seen(st.last), str(st.previews or ""))
+    console.print(table)
+    console.print("[dim]People = different browsers/networks (a rough count). Your own visits count too.[/dim]")
+
+
 @app.command("list")
 def list_(all_: Annotated[bool, typer.Option("--all", "-a", help="Include unpublished pages.")] = False):
     """Everything you've published (read from the server, so it works from any machine)."""
@@ -929,13 +1012,15 @@ def doctor():
         check("Theme", False, str(e))
 
     remote = Remote.from_config(cfg)
+    registry: dict | None = None
     try:
         user = remote.ping().splitlines()[-1]
         check("SSH", True, f"{cfg.ssh_host} as {user}")
         remote.ensure_layout()
         remote.run(f"touch {remote.path('site', '.write-test')} && rm {remote.path('site', '.write-test')}")
         check("Server folder writable", True, cfg.remote_root)
-        pages = remote.read_registry()["pages"]
+        registry = remote.read_registry()
+        pages = registry["pages"]
         check("Registry", True, f"{sum(1 for p in pages.values() if p.get('status') == 'live')} live pages")
     except PostcardError as e:
         check("Server", False, str(e).splitlines()[-1])
@@ -961,7 +1046,66 @@ def doctor():
             check("Offline reading", True, "/sw.js is served")
         else:
             console.print("[dim]ℹ Offline reading not set up (optional): `postcard guide offline`[/dim]")
+        _doctor_web(cfg, registry, check)
+    if registry is not None:
+        _doctor_server_extras(cfg, remote, registry, check)
     raise typer.Exit(0 if ok else 1)
+
+
+def _head(url: str) -> int | str:
+    """HTTP status of a HEAD request (HEAD isn't counted as a view), or the error text."""
+    try:
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "postcard-doctor"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except OSError as e:
+        return str(e)
+
+
+def _doctor_web(cfg: Config, registry: dict | None, check) -> None:
+    """What readers hit: the certificate, a live page, the private index."""
+    base = cfg.base_url.rstrip("/")
+    host = base.split("://", 1)[-1].split("/")[0]
+    if base.startswith("https://"):
+        try:
+            ctx = ssl.create_default_context()
+            with socket.create_connection((host, 443), timeout=10) as sock, ctx.wrap_socket(sock, server_hostname=host) as s:
+                not_after = datetime.fromtimestamp(ssl.cert_time_to_seconds(s.getpeercert()["notAfter"]))
+            days = (not_after - datetime.now()).days
+            check("HTTPS certificate", days >= 14, f"valid until {not_after:%-d %b %Y} ({days} days)"
+                  + ("" if days >= 14 else " → on the server: certbot renew (and check its timer: systemctl list-timers)"))
+        except (OSError, ssl.SSLError, KeyError, ValueError) as e:
+            check("HTTPS certificate", False, str(e))
+    if registry:
+        live = sorted(((pid, e) for pid, e in registry["pages"].items() if e.get("status") == "live"),
+                      key=lambda kv: kv[1].get("updated", ""), reverse=True)
+        if live:
+            pid, entry = live[0]
+            code = _head(entry["url"])
+            check("Pages load", code == 200, f"{entry['url']} → {code}"
+                  + ("" if code == 200 else " → compare your nginx config with `postcard server nginx`"))
+    if cfg.index_path:
+        code = _head(f"{base}/{cfg.index_path}")
+        hint = (" → the extra nginx block from `postcard server nginx`" if pindex.needs_nginx_block(cfg.index_path)
+                else " → postcard index")
+        check("Private index", code == 200, f"/{cfg.index_path} → {code}" + ("" if code == 200 else hint))
+
+
+def _doctor_server_extras(cfg: Config, remote: Remote, registry: dict, check) -> None:
+    if registry.get("index_sealed"):
+        has = plock.keychain_get(INDEX_KEYCHAIN) is not None
+        check("Index password", has, "in Keychain" if has else "not on this Mac → postcard index --password")
+    try:
+        log = _read_views_log(remote)
+    except PostcardError:
+        log = None
+    if log is None:
+        console.print("[dim]ℹ View counting not set up (optional): `postcard guide stats`[/dim]")
+    else:
+        views = sum(s.views for s in pstats.parse(log).values())
+        check("View counting", True, f"{views} views logged → postcard stats")
 
 
 @app.command()
@@ -1082,8 +1226,7 @@ def index_cmd(
 ):
     """Upload the private page that links to everything live (set up on first run). Kept up to date automatically.
 
-    With --password the list is encrypted: without the password the page shows only a 🔒 box.
-    The password is kept in your Mac's Keychain, so publishes and Airmail keep the index up to date without asking.
+    With --password the list is encrypted: without the password the page shows only a 🔒 box. The password is kept in your Mac's Keychain, so publishes and Airmail keep the index up to date without asking.
     """
     cfg = load_config(find_vault(Path.cwd()))
     remote = Remote.from_config(cfg)
@@ -1137,6 +1280,79 @@ def index_cmd(
 
 
 # --- airmail ----------------------------------------------------------------
+
+ai_app = typer.Typer(help="Connect the AI that writes your quizzes (Claude, OpenAI, Gemini, OpenRouter, Ollama…).",
+                     no_args_is_help=True)
+app.add_typer(ai_app, name="ai")
+
+
+@ai_app.command("setup")
+def ai_setup():
+    """Pick the AI for `postcard quiz` and save its key in your Keychain (never in the vault)."""
+    cfg = load_config(find_vault(Path.cwd()))
+    console.print("Which AI should write your quizzes?\n"
+                  "  1. Claude (Anthropic)\n  2. OpenAI\n  3. Gemini (Google)\n  4. OpenRouter (many models, one key)\n"
+                  "  5. Ollama (runs on this Mac, free, no key)\n  6. Another OpenAI-compatible server")
+    choice = IntPrompt.ask("Number", choices=[str(i) for i in range(1, 7)], default=1)
+    if choice == 1:
+        provider, base_url = "anthropic", ""
+        model = Prompt.ask("Model", default=pquiz.PROVIDERS["anthropic"]["model"])
+        console.print("[dim]Key: paste an API key from console.anthropic.com, or leave it empty if you've run "
+                      "`ant auth login` or set ANTHROPIC_API_KEY.[/dim]")
+    else:
+        provider = "openai"
+        name = {2: "openai", 3: "gemini", 4: "openrouter", 5: "ollama"}.get(choice)
+        base_url = pquiz.OPENAI_COMPATIBLE[name] if name else Prompt.ask("Base URL (ends in /v1 usually)")
+        example = {2: "a model from platform.openai.com/docs/models", 3: "e.g. a Gemini model id from ai.google.dev",
+                   4: "e.g. provider/model from openrouter.ai/models", 5: "e.g. one from `ollama list`"}.get(choice, "")
+        model = Prompt.ask(f"Model [dim]({example})[/dim]" if example else "Model")
+    key = "" if choice == 5 else Prompt.ask("API key [dim](hidden; Enter to skip)[/dim]", password=True, default="",
+                                            show_default=False)
+    if key:
+        plock.keychain_set(pquiz.KEYCHAIN.format(provider=provider), key)
+    set_section(cfg, "ai", {"provider": provider, "model": model, "base_url": base_url})
+    console.print(f"[green]✓[/green] Quizzes will use [bold]{model}[/bold]"
+                  + (" (key saved in Keychain)" if key else "") + f". Saved in {cfg.config_path.name} → \\[ai].\n"
+                  "  Try it: [cyan]postcard quiz \"<a note or folder>\"[/cyan]")
+
+
+@ai_app.command("show")
+def ai_show():
+    """Which AI is connected."""
+    cfg = load_config(find_vault(Path.cwd()))
+    ai = pquiz.settings(cfg)
+    has_key = pquiz.api_key(ai.provider) is not None
+    console.print(f"{ai.label}  [dim]key: {'in Keychain' if has_key else 'from the environment / none'}[/dim]")
+
+
+@app.command()
+def quiz(
+    note: NoteArg,
+    count: Annotated[int, typer.Option("--count", "-n", min=3, max=50, help="How many questions.")] = 12,
+    publish_: Annotated[bool, typer.Option("--publish", "-p", help="Publish the quiz note too (single notes; "
+                                           "a folder's quiz goes out with the folder).")] = False,
+):
+    """Make a tap-to-reveal quiz from a note or folder, with the AI you connected (`postcard ai setup`).
+
+    Writes "<Note> — Quiz.md" next to the note (folders: "Quiz — <Folder>.md" inside it). Answers are collapsed callouts: tap a question to see its answer, in Obsidian and on the published page. Run it again for fresh questions.
+    """
+    cfg, path = _resolve_target(note)
+    ai = pquiz.settings(cfg)
+    title, text, out = pquiz.gather(path, cfg.vault)
+    pquiz.check_writable(out)
+    with console.status(f"Writing {count} questions with {ai.model}…"):
+        questions = pquiz.generate(ai, title, text, count)
+    link = f"[[{path.relative_to(cfg.vault).as_posix().removesuffix('.md')}|{title}]]"
+    pquiz.write(out, pquiz.render(title, link, questions, ai))
+    rel = out.relative_to(cfg.vault).as_posix()
+    console.print(f"[green]✓[/green] {len(questions)} questions → [bold]{rel}[/bold]")
+    if publish_ and not path.is_dir():
+        publish(rel, yes=True)
+    elif path.is_dir():
+        console.print("[dim]It's part of the folder now: it goes out with the next publish of the folder (or Airmail).[/dim]")
+    else:
+        console.print(f"[dim]Publish it: postcard publish \"{rel}\"[/dim]")
+
 
 airmail_app = typer.Typer(
     help="✈️  Airmail: notes and folders that publish themselves after you stop editing.",
@@ -1394,7 +1610,8 @@ def server_nginx():
     print((tpl / "postcard-headers.conf").read_text())
     console.print(f"[bold]2.[/bold] On the server: [cyan]/etc/nginx/sites-available/{domain}[/cyan]\n")
     print((tpl / "nginx.conf").read_text().format(domain=domain, root=cfg.remote_root.rstrip("/"),
-                                                 index_block=pindex.nginx_block(cfg.index_path)))
+                                                 index_block=pindex.nginx_block(cfg.index_path),
+                                                 log_format=pstats.LOG_FORMAT))
     console.print(f"[bold]3.[/bold] DNS: A record [cyan]{domain}[/cyan] → your droplet's IP.  Then: [cyan]postcard server setup[/cyan]")
 
 
@@ -1404,7 +1621,7 @@ def server_setup():
     cfg = load_config(find_vault(Path.cwd()))
     remote = Remote.from_config(cfg)
     remote.ensure_layout()
-    console.print(f"[green]✓[/green] {cfg.ssh_host}:{cfg.remote_root}/site and /trash exist.")
+    console.print(f"[green]✓[/green] {cfg.ssh_host}:{cfg.remote_root}/site, /trash and /logs exist.")
 
 
 @server_app.command("home")
