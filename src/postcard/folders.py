@@ -21,6 +21,7 @@ from pathlib import Path
 from .build import BuildResult, NavContext, PageOptions, _hashed_name, _text, build_css, build_page
 from .config import Config, PostcardError
 from .core import RenderOptions, Renderer
+from .lock import Lock
 from .render import RenderRequest, Rendered
 from .validate import Report, _prose, validate
 from .vault import Note, VaultIndex, now_iso, read_note, slugify
@@ -185,12 +186,14 @@ def _prune(cache: Path, days: int = 30) -> None:
 # --- building -----------------------------------------------------------------
 
 def build_folder(cfg: Config, fplan: FolderPlan, page_id: str, rendered: dict[str, Rendered], css_render: Rendered,
-                 site: Path, mode: str, index: VaultIndex | None = None, expires: datetime | None = None) -> list[BuildResult]:
+                 site: Path, mode: str, index: VaultIndex | None = None, expires: datetime | None = None,
+                 lock: Lock | None = None) -> list[BuildResult]:
+    """`lock`: seal every page (and the search file) with the folder's password lock."""
     root = site / page_id
     if root.exists():
         shutil.rmtree(root)
     css_name = build_css(css_render, site)
-    search_src = write_search(root, page_id, fplan, rendered)
+    search_src = write_search(root, page_id, fplan, rendered, lock)
     index = index or VaultIndex(cfg.vault)
     now = datetime.now()
     results = []
@@ -207,19 +210,21 @@ def build_folder(cfg: Config, fplan: FolderPlan, page_id: str, rendered: dict[st
         )
         opts = PageOptions(page_id=page_id, title=page.title, slug=page.slug,
                            url=cfg.page_url(page_id, page.slug), mode=mode, updated=now, expires=expires,
-                           app_name=fplan.title, start_url=f"/{page_id}/{fplan.slug}")
+                           app_name=fplan.title, start_url=f"/{page_id}/{fplan.slug}", lock=lock)
         # The home note is also the folder's own page (/<id>/ and /<id>/<folder-slug>).
         for path in [page.slug, ""] if page is fplan.home else [page.slug]:
             results.append(build_page(rendered[page.rel], page.note, opts, site, css_name, index, page_path=path, nav=nav))
     return results
 
 
-def write_search(root: Path, page_id: str, fplan: FolderPlan, rendered: dict[str, Rendered]) -> str:
+def write_search(root: Path, page_id: str, fplan: FolderPlan, rendered: dict[str, Rendered], lock: Lock | None = None) -> str:
     """<id>/a/search-<hash>.json: every page's title and plain text, for the sidebar's search box.
     It sits next to the images, so nginx serves it with the existing asset rule (no config change)."""
     entries = [{"t": p.title, "u": f"/{page_id}/{p.slug}", "x": _text(rendered[p.rel].content)} for p in fplan.pages]
     data = json.dumps(entries, ensure_ascii=False, separators=(",", ":")).encode()
-    name = "search-" + _hashed_name(data, "json")
+    if lock:  # sealed folder: the page script decrypts it with the key the reader unlocked the page with
+        data = lock.encrypt(data)
+    name = "search-" + _hashed_name(data, "enc" if lock else "json")
     (root / "a").mkdir(parents=True, exist_ok=True)
     (root / "a" / name).write_bytes(data)
     return f"/{page_id}/a/{name}"
@@ -299,7 +304,7 @@ def find_latest(registry: dict, folder_rel: str) -> tuple[str, dict] | None:
 
 
 def record(cfg: Config, registry: dict, fplan: FolderPlan, page_id: str, ropts: RenderOptions, content_hash: str,
-           expires: str | None = None) -> dict:
+           expires: str | None = None, lock: Lock | None = None) -> dict:
     now = now_iso()
     prev = registry["pages"].get(page_id, {})
     folder_rel = fplan.folder.relative_to(cfg.vault).as_posix()
@@ -327,6 +332,8 @@ def record(cfg: Config, registry: dict, fplan: FolderPlan, page_id: str, ropts: 
     }
     if expires:
         entry["expires"] = expires
+    if lock:
+        entry["lock"] = lock.mode  # never the key or password: the registry lives on the server
     registry["seq"] = entry["seq"] = registry.get("seq", 0) + 1
     registry["pages"][page_id] = entry
     return entry

@@ -108,7 +108,18 @@ def render_index(registry: dict, base_url: str, manifest_href: str | None = None
     folders = [(pid, en) for pid, en in live if en.get("kind") == "folder"]
     notes = [(pid, en) for pid, en in live if en.get("kind") != "folder"]
 
+    def hidden(en: dict) -> bool:
+        # A sealed page's title, folder and sub-page names stay secret, unless this index is sealed too.
+        return bool(en.get("lock")) and lock is None
+
+    def sealed_html(en: dict, what: str, tag: str) -> str:
+        return (f'<{tag} class="item" data-text="sealed" data-updated="{e(en.get("updated", ""))}">'
+                f'<a href="{e(en.get("url", ""))}">Sealed {what}</a>{_marks(en)}'
+                f'<span class="dim">{e(_date(en.get("updated")))}</span></{tag}>')
+
     def folder_html(pid: str, en: dict) -> str:
+        if hidden(en):
+            return '<ul>' + sealed_html(en, "folder", "li") + '</ul>'
         pages = sorted(en.get("pages", {}).items(), key=lambda kv: kv[0].lower())
         upd = en.get("page_updated", {})
         # Folder entries keep paths relative to the vault; show them relative to the folder.
@@ -128,6 +139,8 @@ def render_index(registry: dict, base_url: str, manifest_href: str | None = None
         )
 
     def note_html(pid: str, en: dict) -> str:
+        if hidden(en):
+            return sealed_html(en, "note", "li")
         return (
             f'<li class="item" data-text="{e((en.get("title", "") + " " + en.get("source", "")).lower())}" '
             f'data-updated="{e(en.get("updated", ""))}">'

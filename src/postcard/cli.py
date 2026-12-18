@@ -323,11 +323,25 @@ def _resolve_lock(n: Note, page_id: str, o: PubOpts, prev: dict) -> plock.Lock |
         same_page = n.page_id == page_id and n.frontmatter.get("postcard_status") == "live"
         existing = plock.key_lock_from_url(n.frontmatter.get("postcard_url")) if same_page else None
         return existing or plock.new_key_lock()
+    return _password_lock(page_id, n.title, o, "page")
+
+
+def _resolve_folder_lock(title: str, page_id: str, o: PubOpts, prev: dict) -> plock.Lock | None:
+    mode = o.lock or (prev.get("lock") if prev.get("status") == "live" else None)
+    if not mode or mode == "off":
+        return None
+    if mode == "key":  # the #k= key is lost when a reader opens a sub-page in a new tab
+        raise PostcardError("Folders can only be sealed with a password: use --password, not --lock.")
+    return _password_lock(page_id, title, o, "folder")
+
+
+def _password_lock(page_id: str, title: str, o: PubOpts, what: str) -> plock.Lock:
+    """--password asks (and saves to Keychain); updates and Airmail reuse the Keychain copy without asking."""
     password = None if (o.lock == "password" and not o.unattended) else plock.keychain_get(page_id)
     if password is None:
         if o.unattended:
-            raise PostcardError(f"The password for {n.title} isn't in Keychain. Run `postcard publish` once by hand.")
-        password = Prompt.ask("Password for this page", password=True)
+            raise PostcardError(f"The password for {title} isn't in Keychain. Run `postcard publish` once by hand.")
+        password = Prompt.ask(f"Password for this {what}", password=True)
         if Prompt.ask("Repeat it", password=True) != password:
             raise PostcardError("The passwords don't match.")
         lk = plock.password_lock(password)
@@ -446,8 +460,8 @@ def publish(
     o = PubOpts(theme=theme, mode=mode, yes=yes, force=force, restore=restore, open_=open_, expires=expires,
                 lock="key" if lock else "password" if password else "off" if unlock else None)
     if path.is_dir():
-        if o.lock in ("key", "password"):
-            raise PostcardError("Sealing works on single notes for now, not folders.")
+        if o.lock == "key":
+            raise PostcardError("Folders can only be sealed with a password: use --password, not --lock.")
         res = _publish_folder(cfg, path, o)
         kind = "folder"
     else:
@@ -498,13 +512,13 @@ def _plan_folder(cfg: Config, folder: Path, index: VaultIndex) -> fold.FolderPla
 
 
 def _render_folder(cfg: Config, fplan: fold.FolderPlan, page_id: str, ropts, site: Path, index: VaultIndex,
-                   expires: str | None = None):
+                   expires: str | None = None, lock: plock.Lock | None = None):
     with console.status("Rendering in Obsidian…") as st:
         def progress(done: int, total: int, rel: str) -> None:
             st.update(f"Rendering in Obsidian ({ropts.theme}, {ropts.mode}) {done}/{total}  [dim]{rel}[/dim]")
         rendered, css_render = fold.render_all(cfg, fplan, page_id, ropts, lambda req: core.render_with_obsidian(req), progress)
     results = fold.build_folder(cfg, fplan, page_id, rendered, css_render, site, ropts.mode, index,
-                               expires=datetime.fromisoformat(expires) if expires else None)
+                               expires=datetime.fromisoformat(expires) if expires else None, lock=lock)
     warnings = list(dict.fromkeys(w for r in results for w in r.warnings))
     for w in warnings:
         console.print(f"[yellow]⚠[/yellow] {w}")
@@ -536,13 +550,15 @@ def _publish_folder(cfg: Config, folder: Path, o: PubOpts, rotate_from: str | No
         prev = registry["pages"].get(rotate_from, {})
     else:
         page_id, verb = _choose_folder_id(cfg, folder_rel, registry, restore=o.restore,
-                                          force=o.force or o.expires is not None, yes=o.yes or o.unattended,
+                                          force=o.force or o.expires is not None or o.lock is not None,
+                                          yes=o.yes or o.unattended,
                                           content_hash=content_hash)
         prev = registry["pages"].get(page_id, {})
     expires = _resolve_expires(o.expires, prev)
+    lock = _resolve_folder_lock(fplan.title, page_id, o, prev)
 
     site = fresh_site_dir("site")
-    _render_folder(cfg, fplan, page_id, ropts, site, index, expires)
+    _render_folder(cfg, fplan, page_id, ropts, site, index, expires, lock)
     with console.status(f"Uploading {len(fplan.pages)} pages to {remote.host}…"):
         remote.publish_page(site, page_id)
         if rotate_from:
@@ -550,7 +566,7 @@ def _publish_folder(cfg: Config, folder: Path, o: PubOpts, rotate_from: str | No
     if rotate_from:
         record_unpublished(registry, rotate_from, None, status="rotated")
         airmail.set_expiry(cfg.vault, rotate_from, None, folder_rel)
-    entry = fold.record(cfg, registry, fplan, page_id, ropts, content_hash, expires=expires)
+    entry = fold.record(cfg, registry, fplan, page_id, ropts, content_hash, expires=expires, lock=lock)
     remote.write_registry(registry)
     fold.write_local_state(cfg, folder_rel, page_id, entry["url"], "live",
                            pages={p.note.rel: cfg.page_url(page_id, p.slug) for p in fplan.pages}, expires=expires)
@@ -564,6 +580,7 @@ def _publish_folder(cfg: Config, folder: Path, o: PubOpts, rotate_from: str | No
         console.print(Panel.fit(
             f"[bold green]{verb}[/bold green]  📁 {fplan.title}  ({len(fplan.pages)} notes)\n[link={entry['url']}]{entry['url']}[/link]"
             + (f"\n[dim]⏳ Link expires {_when(expires)}.[/dim]" if expires else "")
+            + ("\n[dim]🔒 Sealed: readers type the password once, then browse the whole folder.[/dim]" if lock else "")
             + ("\n[dim]Copied to clipboard.[/dim]" if copied else "")
             + ("\n[dim]Old link is dead.[/dim]" if rotate_from else ""),
             border_style="green",

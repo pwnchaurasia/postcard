@@ -4,6 +4,15 @@ Update with `postcard update` (it updates the command, its dependencies and the 
 notes below). Anything under **Do this yourself** is a one-time step on your server.
 `src/postcard/upgrades.py` holds the same notes for `postcard update`; keep both in sync.
 
+## 0.3.5
+
+- 🔒 Sealed folders: `postcard publish <folder> --password`. Every page, the sidebar and the search are encrypted; readers type the password once per tab.
+- 🔐 `postcard index --password`: your private index can have a password too.
+- 🙈 An index without a password no longer shows the titles of sealed notes and folders.
+- 🎨 A cleaner password screen.
+- 🔢 `postcard --version`. The version now lives only in `src/postcard/__init__.py`; the plugin picks it up on install.
+- 🔄 After an update that changes the Obsidian plugin, Postcard ends with how to reload Obsidian.
+
 ## 0.3.1
 
 - ⬆️ `postcard update`: updates Postcard, its dependencies and the Obsidian plugin in one go, then shows what's new.

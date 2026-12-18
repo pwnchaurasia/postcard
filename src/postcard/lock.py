@@ -134,6 +134,7 @@ LOCK_JS = r"""
           .catch(function () {});
       });
       box.replaceWith(tpl.content);
+      window.postcardKey = key;  // the folder search file is sealed with the same key
       document.dispatchEvent(new Event("postcard:unlocked"));  // scripts outside the seal (e.g. the index) start now
       document.title = (document.querySelector(".inline-title, h1") || {}).textContent || document.title;
       try { crypto.subtle.exportKey("raw", key).then(function (raw) {

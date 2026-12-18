@@ -298,10 +298,6 @@ def _clean_body_style(style: str) -> str:
 
 
 PAGE_JS = """
-(function () {
-  var sb = document.querySelector(".postcard-sidebar"), active = sb && sb.querySelector(".is-active");
-  if (active) sb.scrollTop = active.offsetTop - sb.clientHeight / 2;  // only the sidebar scrolls, not the page
-})();
 document.addEventListener("click", function (e) {
   var title = e.target.closest(".callout.is-collapsible > .callout-title");
   if (title) {
@@ -325,13 +321,27 @@ document.addEventListener("click", function (e) {
     setTimeout(function () { btn.textContent = old; }, 1200);
   }
 });
+// Everything that needs the page's content: on a sealed page that's only there after the password.
+function postcardInit() {
+(function () {
+  var sb = document.querySelector(".postcard-sidebar"), active = sb && sb.querySelector(".is-active");
+  if (active) sb.scrollTop = active.offsetTop - sb.clientHeight / 2;  // only the sidebar scrolls, not the page
+})();
 // Full-text search across a published folder (the sidebar's search box).
 (function () {
   var input = document.querySelector(".postcard-search input");
   if (!input) return;
   var box = document.querySelector(".postcard-search-results"), tree = document.querySelector(".postcard-sidebar .nav-files-container");
   var data = null, loading = null, timer = null;
-  function load() { return loading || (loading = fetch(input.dataset.src).then(function (r) { return r.json(); }).then(function (d) { data = d; })); }
+  function parse(r) {
+    if (!/[.]enc$/.test(input.dataset.src)) return r.json();
+    // Sealed folder: the search file is encrypted with the key the reader just unlocked the page with.
+    return r.arrayBuffer().then(function (buf) {
+      var b = new Uint8Array(buf);
+      return crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(0, 12) }, window.postcardKey, b.slice(12));
+    }).then(function (plain) { return JSON.parse(new TextDecoder().decode(plain)); });
+  }
+  function load() { return loading || (loading = fetch(input.dataset.src).then(parse).then(function (d) { data = d; })); }
   function esc(s) { return s.replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
   function re(t) { return t.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&"); }
   function mark(s, terms) { var out = esc(s); terms.forEach(function (t) { out = out.replace(new RegExp("(" + re(esc(t)) + ")", "gi"), "<mark>$1</mark>"); }); return out; }
@@ -367,6 +377,9 @@ if ("serviceWorker" in navigator && (location.protocol === "https:" || location.
     if (reg.active) reg.active.postMessage({ type: "precache", urls: urls });
   }).catch(function () {});
 }
+}
+if (document.getElementById("postcard-sealed")) document.addEventListener("postcard:unlocked", postcardInit);
+else postcardInit();
 """
 
 
@@ -446,18 +459,16 @@ def render_page(*, content: str, title: str, show_inline_title: bool, css_href: 
         pager = nav.pager_html
 
     inner = f"{chr(10).join(top)}\n{content}\n{pager}"
-    if lock:
-        inner = sealed_html(lock, inner, mimes or {})
 
     # Same nesting as Obsidian's reading view (and file explorer), so theme and snippet selectors like
     # `.workspace-leaf-content[data-type="markdown"] .markdown-preview-view h1` still match.
-    return f"""<!doctype html>
+    page = f"""<!doctype html>
 <html lang="en">
 <head>
 {chr(10).join(head)}
 </head>
 <body class="{e(body_class)} postcard" style="{e(body_style)}">
-{menu}
+<!--seal-->{menu}
 <div class="app-container"><div class="workspace">{sidebar}<div class="workspace-split mod-root"><div class="workspace-leaf mod-active">
 <div class="workspace-leaf-content" data-type="markdown" data-mode="preview"><div class="view-content"><div class="markdown-reading-view">
 <div class="markdown-preview-view markdown-rendered node-insert-event is-readable-line-width allow-fold-headings show-indentation-guide">
@@ -466,8 +477,13 @@ def render_page(*, content: str, title: str, show_inline_title: bool, css_href: 
 </div>
 </div>
 </div></div></div>
-</div></div></div></div>
+</div></div></div></div><!--/seal-->
 <script>{PAGE_JS}</script>
 </body>
 </html>
 """
+    if lock:  # the sidebar, pager and menu carry titles too: seal everything inside <body>
+        head_, rest = page.split("<!--seal-->")
+        body, tail = rest.split("<!--/seal-->")
+        return head_ + sealed_html(lock, body, mimes or {}) + tail
+    return page.replace("<!--seal-->", "").replace("<!--/seal-->", "")

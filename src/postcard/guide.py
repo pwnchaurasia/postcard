@@ -47,9 +47,12 @@ Mac needs to be on; [cyan]postcard list[/cyan] also cleans up). Updating a page 
 [cyan]postcard publish "Passport.md" --lock[/cyan]        encrypted; the key is in the link (…#k=…): share the whole link
 [cyan]postcard publish "Passport.md" --password[/cyan]    encrypted; readers type a password (kept in your Keychain)
 [cyan]postcard publish "Passport.md" --unlock[/cyan]      back to a normal page
+[cyan]postcard publish "02 Study/AI Notes" --password[/cyan]   a whole folder: one password, then browse freely
 
 Encrypted on your Mac, decrypted in the reader's browser: the server only stores scrambled bytes, images
-included, and link previews show nothing but "🔒 Sealed postcard". Single notes only for now."""),
+included, and link previews show nothing but "🔒 Sealed postcard". Folders seal every page, the sidebar and the
+search (password only: --lock links lose their key in a new tab). An open index lists sealed pages as just
+"Sealed note/folder"; give the index its own password to see their names there."""),
 
     "index": ("📇 Your private index", """
 [cyan]postcard index[/cyan]                 upload the page listing everything live (path from .postcard/config.toml → \\[index] path)

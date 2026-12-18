@@ -165,9 +165,77 @@ def test_key_fragment_never_leaks_into_other_pages():
     assert "#k=" not in KEY_IN_HREF_RE.sub(r"\1", html)
 
 
-def test_sealing_a_folder_is_refused(cfg, deployment, run):
-    with pytest.raises(Exception, match="single notes"):
+def test_folders_take_a_password_not_a_link_key(cfg, deployment, run):
+    with pytest.raises(Exception, match="only be sealed with a password"):
         run("publish", FOLDER, "--yes", "--lock")
+
+
+def _open(html: str, password: str) -> str:
+    env = json.loads(re.search(r'id="postcard-sealed" type="application/json">(.*?)</script>', html).group(1))
+    return plock.password_lock(password, unb64u(env["salt"])).decrypt(unb64u(env["data"])).decode()
+
+
+def test_password_sealed_folder(cfg, deployment, run, monkeypatch):
+    store = {}
+    monkeypatch.setattr(plock, "keychain_get", lambda acct: store.get(acct))
+    monkeypatch.setattr(plock, "keychain_set", lambda acct, pw: store.update({acct: pw}))
+    monkeypatch.setattr(cli.Prompt, "ask", lambda *a, **k: "hunter22")
+    r = run("publish", FOLDER, "--yes", "--password")
+    assert r.exit_code == 0, r.output
+    pid, entry = next((k, v) for k, v in registry(cfg)["pages"].items() if v.get("kind") == "folder")
+    assert entry["lock"] == "password" and store == {pid: "hunter22"}
+
+    root = server(cfg) / "site" / pid
+    pages = list(root.rglob("index.html"))
+    assert len(pages) >= 4
+    for page in pages:
+        html = page.read_text()
+        # Nothing readable: no note text, no sidebar titles, no folder name, no pager.
+        for secret in ("Overview", "Network", "Account", "Deployment"):
+            assert secret not in html, (page, secret)
+    inner = _open(page_html(cfg, pid), "hunter22")
+    assert "002-Network" in inner and "postcard-sidebar" in inner and "Landed in Hanoi" in inner
+
+    # one key for the whole folder: every page opens with the same password-derived key
+    salts = {re.search(r'"salt": "([^"]+)"', p.read_text()).group(1) for p in pages}
+    assert len(salts) == 1
+
+    # search: encrypted with the same key, readable after unlocking
+    files = list((root / "a").glob("search-*"))
+    assert [f.suffix for f in files] == [".enc"]
+    lk = plock.password_lock("hunter22", unb64u(salts.pop()))
+    assert any("Network" in e["t"] for e in json.loads(lk.decrypt(files[0].read_bytes())))
+    assert f'data-src="/{pid}/a/{files[0].name}"' in inner
+
+    # updates keep it sealed and don't ask again (password from Keychain)
+    monkeypatch.setattr(cli.Prompt, "ask", lambda *a, **k: pytest.fail("asked for the password"))
+    (cfg.vault / FOLDER / "010-Later.md").write_text("# Later\nMore.\n")
+    assert run("publish", FOLDER, "--yes").exit_code == 0
+    assert "Overview" not in page_html(cfg, pid) and "Later" in _open(page_html(cfg, pid), "hunter22")
+
+    # unlock: back to a normal folder
+    run("publish", FOLDER, "--yes", "--unlock")
+    assert "Overview" in page_html(cfg, pid) and "lock" not in registry(cfg)["pages"][pid]
+    assert [f.suffix for f in (root / "a").glob("search-*")] == [".json"]
+
+
+def test_open_index_hides_sealed_titles():
+    from postcard.index import render_index
+    reg = {"pages": {
+        "AbCdEf123456": {"status": "live", "kind": "folder", "title": "Secret Folder", "source": "x/Secret Folder",
+                         "url": "https://x/AbCdEf123456/f", "pages": {"x/Secret Folder/Plan.md": "plan"},
+                         "updated": "2026-01-01", "lock": "password"},
+        "ZyXwVu987654": {"status": "live", "title": "Passport", "source": "Docs/Passport.md",
+                         "url": "https://x/ZyXwVu987654/p", "updated": "2026-01-01", "lock": "key"},
+        "Open12345678": {"status": "live", "title": "Hello", "source": "Hello.md", "url": "https://x/Open12345678/h",
+                         "updated": "2026-01-01"}}}
+    html = render_index(reg, "https://x")
+    for secret in ("Secret Folder", "Plan", "Passport", "Docs"):
+        assert secret not in html
+    assert "Sealed folder" in html and "Sealed note" in html and "Hello" in html
+    # a sealed index may show them: its whole list is encrypted
+    sealed = render_index(reg, "https://x", lock=plock.password_lock("hunter22"))
+    assert "Secret Folder" in _open(sealed, "hunter22") and "Passport" in _open(sealed, "hunter22")
 
 
 # --- folders: search + what's new ------------------------------------------------------------

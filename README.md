@@ -217,7 +217,14 @@ postcard publish "Passport copies.md" --unlock     # back to a normal page
 * `--password`: the key is derived from the password (PBKDF2, 600k rounds). It's saved in your macOS Keychain so
   updates and Airmail don't ask again.
 * The page's title, description and preview image are hidden too (link previews show "🔒 Sealed postcard").
-* Single notes only for now, not folders.
+* **Folders:** `postcard publish "02 Study/AI Notes" --password` seals every page, the sidebar, the page titles
+  and the search. Readers type the password once, then move between pages and search without being asked again
+  (until they close the tab). Folders take `--password` only: a `--lock` link's key would be lost whenever a
+  reader opens a sub-page in a new tab.
+* **In the index:** if the index has no password of its own, sealed notes and folders show up only as "Sealed
+  note" / "Sealed folder" (no title, no sub-pages). Give the index a password (`postcard index --password`) and
+  it lists their real names, since the whole list is then encrypted.
+* A note inside a sealed folder that you also publish on its own gets its own page, sealed or not as you choose.
 
 ## Links: when does the id change?
 
