@@ -23,7 +23,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.table import Table
 
-from . import __version__, airmail, core, risk, selfupdate, upgrades
+from . import __version__, airmail, core, moves, risk, selfupdate, upgrades
 from . import lock as plock
 from . import folders as fold
 from . import index as pindex
@@ -55,7 +55,7 @@ from .render import (
 )
 from .themes import add_theme, installed_themes, resolve_theme, snippet_paths
 from .validate import Report, validate
-from .vault import Note, VaultIndex, find_notes, icloud_placeholder, now_iso, read_note
+from .vault import Note, VaultIndex, find_notes, icloud_placeholder, now_iso, read_note, set_postcard_fields
 
 app = typer.Typer(
     help="📮 Share Obsidian notes and folders as unlisted pages on your own server, rendered exactly like your vault.",
@@ -407,7 +407,7 @@ def _publish_note(cfg: Config, path: Path, o: PubOpts, rotate_from: str | None =
     remote.write_registry(registry)
     url = mark_note_published(n, page_id, entry, lock)
     airmail.set_expiry(cfg.vault, page_id, expires, n.rel)
-    airmail.note_published(cfg.vault, n.rel, content_hash)
+    airmail.note_published(cfg.vault, n.rel, content_hash, page_id)
     _refresh_index(cfg, remote, registry)
     cleanup_jobs()
 
@@ -553,6 +553,7 @@ def _publish_folder(cfg: Config, folder: Path, o: PubOpts, rotate_from: str | No
         page_id, verb = new_id(), "New link for"
         prev = registry["pages"].get(rotate_from, {})
     else:
+        _live_folder(cfg, remote, registry, folder, ask=not o.unattended)
         page_id, verb = _choose_folder_id(cfg, folder_rel, registry, restore=o.restore,
                                           force=o.force or o.expires is not None or o.lock is not None,
                                           yes=o.yes or o.unattended,
@@ -575,7 +576,8 @@ def _publish_folder(cfg: Config, folder: Path, o: PubOpts, rotate_from: str | No
     fold.write_local_state(cfg, folder_rel, page_id, entry["url"], "live",
                            pages={p.note.rel: cfg.page_url(page_id, p.slug) for p in fplan.pages}, expires=expires)
     airmail.set_expiry(cfg.vault, page_id, expires, folder_rel)
-    airmail.note_published(cfg.vault, folder_rel, content_hash)
+    airmail.note_published(cfg.vault, folder_rel, content_hash, page_id)
+    moves.write_marker(folder, page_id)
     _refresh_index(cfg, remote, registry)
     cleanup_jobs()
 
@@ -664,6 +666,40 @@ def preview(
     serve(site, f"/{PREVIEW_ID}/{n.slug}", port=port, open_browser=not no_open)
 
 
+RENAMED_HINT = "\n  Renamed or moved it? `postcard doctor` finds it and keeps its link."
+
+
+def _live_folder(cfg: Config, remote: Remote, registry: dict, folder: Path, *, ask: bool = True) -> tuple[str, dict] | None:
+    """The live registry entry of a folder, following a rename. Its hidden .postcard-id names the page; a folder
+    published before that file existed is matched by the notes inside it (asked first)."""
+    rel = folder.relative_to(cfg.vault).as_posix()
+    if old := moves.follow_folder(cfg, registry, folder):
+        remote.write_registry(registry)
+        console.print(f"[blue]ℹ[/blue] 📁 {folder.name} was [bold]{old}[/bold] before. It keeps its link.")
+    live = fold.find_live(registry, rel)
+    if live or not ask:
+        return live
+    for pid, e in moves.orphans(cfg.vault, registry):
+        if e.get("kind") != "folder":
+            continue
+        best = moves.guess_folder(cfg.vault, e)[:1]
+        if best and best[0][0] == folder and _ask(
+                f"📁 Is this the folder that was [bold]{e['source']}[/bold]? It's still live at {e['url']}\n"
+                "Keep that link for it", default=True):
+            moves.relink(cfg, registry, pid, folder)
+            remote.write_registry(registry)
+            console.print("[green]✓[/green] Linked. It keeps its link.")
+            return fold.find_live(registry, rel)
+    return None
+
+
+def _ask(question: str, default: bool) -> bool:
+    try:
+        return Confirm.ask(question, default=default)
+    except EOFError:  # no one at the keyboard
+        return False
+
+
 def _take_down(cfg: Config, remote: Remote, registry: dict, page_id: str, status: str = "unpublished",
                note_path: Path | None = None) -> dict:
     """Move a live page to the server trash and record it everywhere. Also takes it off Airmail, otherwise the
@@ -714,9 +750,9 @@ def unpublish(
         remote = Remote.from_config(cfg)
         registry = _registry(remote)
         if path.is_dir():
-            live = fold.find_live(registry, path.relative_to(cfg.vault).as_posix())
+            live = _live_folder(cfg, remote, registry, path)
             if not live:
-                raise PostcardError(f"📁 {path.name} isn't published.")
+                raise PostcardError(f"📁 {path.name} isn't published.{RENAMED_HINT}")
             page_id = live[0]
         else:
             note_path = path
@@ -743,11 +779,12 @@ def unpublish(
 def rotate(note: NoteArg, yes: YesOpt = False):
     """Give a live page or folder a new link. The old link dies immediately."""
     cfg, path = _resolve_target(note)
-    registry = _registry(Remote.from_config(cfg))
+    remote = Remote.from_config(cfg)
+    registry = _registry(remote)
     if path.is_dir():
-        live = fold.find_live(registry, path.relative_to(cfg.vault).as_posix())
+        live = _live_folder(cfg, remote, registry, path)
         if not live:
-            raise PostcardError(f"📁 {path.name} isn't live, so there's no link to rotate.")
+            raise PostcardError(f"📁 {path.name} isn't live, so there's no link to rotate.{RENAMED_HINT}")
         old, url = live[0], live[1]["url"]
     else:
         old = read_note(path, cfg.vault).page_id
@@ -802,7 +839,7 @@ def stats(
     if note:
         cfg, path = _resolve_target(note)
         if path.is_dir():
-            live = fold.find_live(registry, path.relative_to(cfg.vault).as_posix())
+            live = _live_folder(cfg, remote, registry, path)
             page_id, entry = live if live else (None, None)
         else:
             page_id = read_note(path, cfg.vault).page_id
@@ -880,10 +917,11 @@ def status(note: NoteArg):
     """Is this note or folder live, and has it changed since it was published?"""
     cfg, path = _resolve_target(note)
     if path.is_dir():
-        registry = _registry(Remote.from_config(cfg))
-        live = fold.find_live(registry, path.relative_to(cfg.vault).as_posix())
+        remote = Remote.from_config(cfg)
+        registry = _registry(remote)
+        live = _live_folder(cfg, remote, registry, path)
         if not live:
-            console.print("Not published.")
+            console.print("Not published." + RENAMED_HINT)
             return
         _, entry = live
         fplan = fold.plan(cfg, path)
@@ -925,9 +963,10 @@ def open_cmd(note: NoteArg):
     """Open a note's or folder's live page in the browser."""
     cfg, path = _resolve_target(note)
     if path.is_dir():
-        live = fold.find_live(_registry(Remote.from_config(cfg)), path.relative_to(cfg.vault).as_posix())
+        remote = Remote.from_config(cfg)
+        live = _live_folder(cfg, remote, _registry(remote), path)
         if not live:
-            raise PostcardError(f"📁 {path.name} isn't published.")
+            raise PostcardError(f"📁 {path.name} isn't published.{RENAMED_HINT}")
         webbrowser.open(live[1]["url"])
         return
     n = read_note(path, cfg.vault)
@@ -1049,7 +1088,73 @@ def doctor():
         _doctor_web(cfg, registry, check)
     if registry is not None:
         _doctor_server_extras(cfg, remote, registry, check)
+        _doctor_moved(cfg, remote, registry, check)
     raise typer.Exit(0 if ok else 1)
+
+
+def _doctor_moved(cfg: Config, remote: Remote, registry: dict, check) -> None:
+    """Live pages whose note or folder was renamed, moved or deleted: find each one and offer to fix it."""
+    lost = moves.orphans(cfg.vault, registry)
+    if not lost:
+        check("Sources", True, "every live page's note or folder is where Postcard expects it")
+        return
+    changed = False
+    for pid, e in lost:
+        folder = e.get("kind") == "folder"
+        label = f"{'📁' if folder else '📝'} {e.get('title')}"
+        found = moves.locate(cfg.vault, pid, e)
+        if not found and folder:
+            guesses = moves.guess_folder(cfg.vault, e)
+            found = guesses[0][0] if guesses else None
+        if found:
+            new = found.relative_to(cfg.vault).as_posix()
+            twin = fold.find_live(registry, new) if folder else None
+            if not folder:
+                nid = read_note(found, cfg.vault).page_id
+                twin = (nid, registry["pages"][nid]) if nid != pid and registry["pages"].get(nid, {}).get("status") == "live" else None
+            if twin:  # renamed, then published again under a new link: the old link is a leftover
+                check(f"{label} moved", False, f"{e['source']} → {new}, which has its own newer link {twin[1]['url']}")
+                if _ask(f"  Unpublish the old link {e['url']}?", default=False):
+                    _take_down(cfg, remote, registry, pid)
+                    changed = True
+                    console.print("  [green]✓[/green] Unpublished.")
+                continue
+            check(f"{label} moved", False, f"{e['source']} → {new}")
+            if _ask(f"  Relink it to [bold]{new}[/bold]? Same link, nothing is re-uploaded", default=True):
+                _relink(cfg, registry, pid, found)
+                changed = True
+                console.print("  [green]✓[/green] Relinked.")
+            continue
+        check(f"{label} source missing", False, f"{e['source']} (deleted or moved). The link is still live: {e['url']}")
+        try:
+            pick = Prompt.ask("  Type its new path, [bold]u[/bold] to unpublish, or Enter to leave it", default="")
+        except EOFError:
+            pick = ""
+        if pick.strip().lower() == "u":
+            _take_down(cfg, remote, registry, pid)
+            changed = True
+            console.print("  [green]✓[/green] Unpublished.")
+        elif pick.strip():
+            path = Path(pick.strip().strip("'\"")).expanduser()
+            path = path if path.is_absolute() else cfg.vault / path
+            if folder and not path.is_dir() or not folder and not (path.is_file() and path.suffix == ".md"):
+                console.print(f"  [red]✗[/red] {path} isn't a {'folder' if folder else 'note'} in the vault. Left as is.")
+                continue
+            _relink(cfg, registry, pid, path)
+            changed = True
+            console.print("  [green]✓[/green] Relinked.")
+    if changed:
+        remote.write_registry(registry)
+        _refresh_index(cfg, remote, registry)
+
+
+def _relink(cfg: Config, registry: dict, pid: str, path: Path) -> None:
+    moves.relink(cfg, registry, pid, path)
+    entry = registry["pages"][pid]
+    if entry.get("kind") != "folder" and read_note(path, cfg.vault).page_id != pid:
+        set_postcard_fields(path, {"postcard_url": entry["url"].split("#")[0], "postcard_id": pid,
+                                   "postcard_status": "live", "postcard_published": str(entry.get("published", "")),
+                                   "postcard_updated": now_iso()})
 
 
 def _head(url: str) -> int | str:
@@ -1472,16 +1577,50 @@ def _held_key(parts: list[str]) -> str:
     return hashlib.sha256("\n".join(sorted(parts)).encode()).hexdigest()[:16]
 
 
+def _airmail_follow(cfg: Config, rel: str, item: dict) -> str | None:
+    """An Airmail item's note or folder isn't at its path: find it by its page id and move its records there.
+    Returns the new path, or None. Only touches the server once something is found (or, for items saved before
+    page ids were recorded, the first time it goes missing)."""
+    pid = item.get("page_id") or (fold.read_local_state(cfg).get(rel) or {}).get("id")
+    remote = registry = None
+    if not pid:
+        if item.get("status") == "missing":
+            return None
+        remote = Remote.from_config(cfg)
+        registry = remote.read_registry()
+        pid = next((p for p, e in registry["pages"].items() if e.get("source") == rel and e.get("status") == "live"), None)
+        if not pid:
+            return None
+    kind_folder = item.get("kind") == "folder"
+    found = moves.find_folder_by_id(cfg.vault, pid) if kind_folder else moves.find_note_by_id(cfg.vault, pid)
+    if not found:
+        return None
+    if registry is None:
+        remote = Remote.from_config(cfg)
+        registry = remote.read_registry()
+    if pid not in registry["pages"]:
+        return None
+    moves.relink(cfg, registry, pid, found)
+    remote.write_registry(registry)
+    new_rel = found.relative_to(cfg.vault).as_posix()
+    console.print(f"[blue]ℹ[/blue] {rel} moved to {new_rel}; following it.")
+    return new_rel
+
+
 def _airmail_one(cfg: Config, rel: str, item: dict, obsidian: bool) -> None:
     vault = cfg.vault
     path = vault / rel
     name = path.name
     if not path.exists() and not icloud_placeholder(path).exists():
-        if item.get("status") != "missing":
-            airmail.notify("Postcard ✈️", f"{name} was moved or deleted, so it can't be sent. "
-                           f"Run `postcard airmail off \"{rel}\"` or put it back.")
-        airmail.update(vault, rel, status="missing", message="moved or deleted")
-        return
+        new_rel = _airmail_follow(cfg, rel, item)
+        if new_rel is None:
+            if item.get("status") != "missing":
+                airmail.notify("Postcard ✈️", f"{name} was deleted or can't be found. Its link stays live. "
+                               "Run `postcard doctor` to relink or take it down.")
+            airmail.update(vault, rel, status="missing", message="moved or deleted → postcard doctor")
+            return
+        rel, item = new_rel, airmail.get(vault, new_rel) or item
+        path, name = vault / rel, Path(rel).name
 
     # 1. What would go out, and did it change since the last send?
     if path.is_dir():

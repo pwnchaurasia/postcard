@@ -21,6 +21,10 @@ const WHATS_NEW: Record<string, string> = {
 		"connect once in Terminal: postcard ai setup.\n" +
 		"• 👀 postcard stats: who opened your pages.\n\n" +
 		"Everything Postcard can do: Settings → Postcard Bridge.",
+	"0.4.1":
+		"📮 Postcard Bridge 0.4.1\n\n" +
+		"• 📦 Rename or move published notes and folders freely: they keep their link, and Airmail follows them.\n" +
+		"• Renamed one earlier? Run postcard doctor in Terminal; it finds it and asks to relink.",
 };
 
 const FEATURES: [string, string, string][] = [

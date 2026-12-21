@@ -96,10 +96,12 @@ def disable(vault: Path, rel: str) -> bool:
     return True
 
 
-def note_published(vault: Path, rel: str, content_hash: str) -> None:
-    """Any publish (manual or airmail) of something on airmail: remember what went out."""
+def note_published(vault: Path, rel: str, content_hash: str, page_id: str | None = None) -> None:
+    """Any publish (manual or airmail) of something on airmail: remember what went out (and its page id, so a
+    renamed note or folder can be found again)."""
     if rel in items(vault):
-        update(vault, rel, last_hash=content_hash, status="sent", message="", held_key=None, last_sent=now_iso())
+        extra = {"page_id": page_id} if page_id else {}
+        update(vault, rel, last_hash=content_hash, status="sent", message="", held_key=None, last_sent=now_iso(), **extra)
 
 
 @contextlib.contextmanager

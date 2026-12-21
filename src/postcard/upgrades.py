@@ -45,6 +45,11 @@ NOTES: dict[str, tuple[list[str], list[str]]] = {
         ['View counts (optional): `postcard server setup`, then add the `log_format postcard_views` line and the two `access_log` lines from `postcard server nginx` to your site config, `nginx -t && systemctl reload nginx`, and `postcard server home`. Details: `postcard guide stats`.',
          'Quizzes (optional): `postcard ai setup` once.'],
     ),
+    "0.4.1": (
+        ['📦 Rename or move a published note or folder freely: it keeps its link, and Airmail, unpublish and the rest follow it. A folder remembers its link in a hidden `.postcard-id` file. Renamed one before this version? `postcard doctor` finds it and asks to relink (or to take it down if you deleted it).',
+         "✈️ Airmail no longer fails after a rename. If you delete something that's on Airmail, you get one alert and the link stays live until you take it down."],
+        [],
+    ),
 }
 
 

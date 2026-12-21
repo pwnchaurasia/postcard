@@ -24,6 +24,8 @@ and kills the old one · [cyan]postcard list[/cyan] / [cyan]status[/cyan] / [cya
 A background job checks every 5 min and sends anything that changed once you haven't edited it for
 10 min. Obsidian must be open. You get a Mac notification for each send. Warnings you haven't accepted
 open a dialog ([bold]Hold[/bold] / [bold]Publish anyway[/bold]); real secrets never go out by themselves.
+Renamed or moved something on Airmail? It follows it. Deleted it? One alert; the link stays live until
+you take it down ([cyan]postcard doctor[/cyan] asks).
 Tune it in .postcard/config.toml → \\[airmail] quiet_minutes, interval_minutes. Log: ~/Library/Logs/postcard-airmail.log"""),
 
     "warnings": ("⚠️  Warnings and accepting risks", """

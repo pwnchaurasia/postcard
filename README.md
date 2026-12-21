@@ -130,7 +130,7 @@ the output of `postcard server nginx`.
 | `postcard themes list` / `add "<name>"` | Themes you can publish with; download any community theme. |
 | `postcard server nginx` / `setup` / `home` | Print the nginx config / create the server folders / upload the landing page and offline-reading worker. |
 | `postcard plugin install` | Install or update the Obsidian plugin in your vault (then reload Obsidian). |
-| `postcard doctor` | Vault, plugin, SSH, server, DNS, HTTPS certificate, pages, private index and view-counting checks. |
+| `postcard doctor` | Vault, plugin, SSH, server, DNS, HTTPS certificate, pages, private index and view-counting checks. Finds renamed, moved or deleted notes and folders and asks to relink them (same link) or take them down. |
 
 `<note or folder>` can be a path, part of a note's name (`postcard publish vietnam`), or a folder's exact name
 (`postcard publish Deployment`).

@@ -273,7 +273,8 @@ var path3 = __toESM(require("path"));
 var AGENT_PLIST2 = path3.join(os3.homedir(), "Library", "LaunchAgents", "dev.postcard.airmail.plist");
 var WHATS_NEW = {
   "0.3.1": "\u{1F4EE} Postcard Bridge 0.3\n\n\u2022 Status-bar badge: \u{1F517} live \xB7 \u{1F512} sealed \xB7 \u{1F4C1} in a published folder \xB7 \u2708\uFE0F Airmail. Click to copy the link.\n\u2022 Cmd+P \u2192 \u201CAirmail\u201D to auto-publish a note or folder after you stop editing.\n\nEverything Postcard can do: Settings \u2192 Postcard Bridge.",
-  "0.4.0": "\u{1F4EE} Postcard Bridge 0.4\n\n\u2022 \u{1F9E0} Cmd+P \u2192 \u201CMake a quiz\u201D turns this note (or its folder) into tap-to-reveal questions, written by the AI you connect once in Terminal: postcard ai setup.\n\u2022 \u{1F440} postcard stats: who opened your pages.\n\nEverything Postcard can do: Settings \u2192 Postcard Bridge."
+  "0.4.0": "\u{1F4EE} Postcard Bridge 0.4\n\n\u2022 \u{1F9E0} Cmd+P \u2192 \u201CMake a quiz\u201D turns this note (or its folder) into tap-to-reveal questions, written by the AI you connect once in Terminal: postcard ai setup.\n\u2022 \u{1F440} postcard stats: who opened your pages.\n\nEverything Postcard can do: Settings \u2192 Postcard Bridge.",
+  "0.4.1": "\u{1F4EE} Postcard Bridge 0.4.1\n\n\u2022 \u{1F4E6} Rename or move published notes and folders freely: they keep their link, and Airmail follows them.\n\u2022 Renamed one earlier? Run postcard doctor in Terminal; it finds it and asks to relink."
 };
 var FEATURES = [
   ["\u{1F4EE} Publish", "One note, or a whole folder with sidebar, search and prev/next.", 'postcard publish "02 - Study/AI"'],

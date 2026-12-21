@@ -4,6 +4,11 @@ Update with `postcard update` (it updates the command, its dependencies and the 
 notes below). Anything under **Do this yourself** is a one-time step on your server.
 `src/postcard/upgrades.py` holds the same notes for `postcard update`; keep both in sync.
 
+## 0.4.1
+
+- 📦 Rename or move a published note or folder freely: it keeps its link, and Airmail, unpublish and the rest follow it. A folder remembers its link in a hidden `.postcard-id` file. Renamed one before this version? `postcard doctor` finds it and asks to relink (or to take it down if you deleted it).
+- ✈️ Airmail no longer fails after a rename. If you delete something that's on Airmail, you get one alert and the link stays live until you take it down.
+
 ## 0.4.0
 
 - 🧠 `postcard quiz <note or folder>`: tap-to-reveal questions written by the AI you choose (Claude, OpenAI, Gemini, OpenRouter, Ollama). Connect it once: `postcard ai setup`. In Obsidian: Cmd+P → “Make a quiz”.
